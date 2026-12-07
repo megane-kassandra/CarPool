@@ -1,0 +1,65 @@
+import requests
+from django.conf import settings
+
+TIMEOUT = 5  # secondes : on n'attend pas indéfiniment un service qui ne répond pas
+
+
+class TripNotFound(Exception):
+    pass
+
+
+class NotEnoughSeats(Exception):
+    pass
+
+
+class TripServiceUnavailable(Exception):
+    pass
+
+
+def _url(path):
+    return f'{settings.TRIP_SERVICE_URL}{path}'
+
+
+def _headers():
+    return {'X-Internal-Key': settings.INTERNAL_API_KEY}
+
+
+def get_trip(trip_id):
+    """Infos publiques d'un trajet (conducteur, statut...)."""
+    try:
+        r = requests.get(_url(f'/api/v1/trips/{trip_id}/'), timeout=TIMEOUT)
+    except requests.RequestException:
+        raise TripServiceUnavailable()
+    if r.status_code == 404:
+        raise TripNotFound()
+    if r.status_code != 200:
+        raise TripServiceUnavailable()
+    return r.json()
+
+
+def reserve_seats(trip_id, seats):
+    """Retire des places (opération atomique côté Trip Service)."""
+    try:
+        r = requests.post(_url(f'/internal/trips/{trip_id}/reserve/'),
+                          json={'seats': seats}, headers=_headers(), timeout=TIMEOUT)
+    except requests.RequestException:
+        raise TripServiceUnavailable()
+    if r.status_code == 200:
+        return r.json()
+    if r.status_code == 409:
+        raise NotEnoughSeats()
+    if r.status_code == 404:
+        raise TripNotFound()
+    raise TripServiceUnavailable()
+
+
+def release_seats(trip_id, seats):
+    """Rend des places au trajet."""
+    try:
+        r = requests.post(_url(f'/internal/trips/{trip_id}/release/'),
+                          json={'seats': seats}, headers=_headers(), timeout=TIMEOUT)
+    except requests.RequestException:
+        raise TripServiceUnavailable()
+    if r.status_code != 200:
+        raise TripServiceUnavailable()
+    return r.json()

@@ -1,0 +1,89 @@
+import uuid
+
+from django.db import models
+from django.contrib.auth.base_user import BaseUserManager
+from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
+from django.utils import timezone
+
+
+class UserManager(BaseUserManager):
+
+    def create_user(self, phone_number, password=None, **extra_fields):
+
+        if not phone_number:
+            raise ValueError("Le numéro de téléphone est obligatoire.")
+
+        phone_number = phone_number.strip()
+
+        user = self.model(
+            phone_number=phone_number,
+            **extra_fields
+        )
+
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+
+        user.save(using=self._db)
+
+        return user
+
+    def create_superuser(self, phone_number, password=None, **extra_fields):
+
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        extra_fields.setdefault("is_active", True)
+
+        if extra_fields.get("is_staff") is not True:
+            raise ValueError("Le superutilisateur doit avoir is_staff=True.")
+
+        if extra_fields.get("is_superuser") is not True:
+            raise ValueError("Le superutilisateur doit avoir is_superuser=True.")
+
+        return self.create_user(
+            phone_number,
+            password,
+            **extra_fields
+        )
+
+
+class AuthUser(AbstractBaseUser, PermissionsMixin):
+
+    class AccountType(models.TextChoices):
+        INDIVIDUAL = "INDIVIDUAL", "Compte individuel"
+        COMPANY = "COMPANY", "Compte compagnie"
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False
+    )
+
+    phone_number = models.CharField(
+        max_length=20,
+        unique=True
+    )
+
+    account_type = models.CharField(
+        max_length=12,
+        choices=AccountType.choices,
+        default=AccountType.INDIVIDUAL
+    )
+
+    phone_verified = models.BooleanField(default=False)
+
+    is_active = models.BooleanField(default=True)
+
+    is_staff = models.BooleanField(default=False)
+
+    date_joined = models.DateTimeField(default=timezone.now)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "phone_number"
+
+    REQUIRED_FIELDS = []
+
+    def __str__(self):
+        return self.phone_number
