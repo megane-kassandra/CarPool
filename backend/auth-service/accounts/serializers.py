@@ -132,3 +132,21 @@ class CarPoolTokenObtainPairSerializer(TokenObtainPairSerializer):
         }
 
         return data
+    
+    
+MAX_CAPTURE_SIZE = 5 * 1024 * 1024  # 5 Mo
+
+
+class FaceLoginSerializer(serializers.Serializer):
+    phone_number = serializers.CharField()
+    capture = serializers.FileField()
+
+    def validate_phone_number(self, value):
+        return normalize_phone(value)
+
+    def validate_capture(self, f):
+        if f.size > MAX_CAPTURE_SIZE:
+            raise serializers.ValidationError("Image trop lourde (5 Mo maximum).")
+        if f.content_type not in ("image/jpeg", "image/png"):
+            raise serializers.ValidationError("Format accepté : JPEG ou PNG.")
+        return f

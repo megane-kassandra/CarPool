@@ -4,7 +4,8 @@ from .views import (
     RegisterView,
     LoginView,
     RefreshView,
-    CurrentUserView
+    CurrentUserView,
+    FaceLoginView,
 )
 
 
@@ -32,6 +33,12 @@ urlpatterns = [
         "me/",
         CurrentUserView.as_view(),
         name="current_user"
+    ),
+    
+    path(
+        "login/face/",
+        FaceLoginView.as_view(),
+        name="login_face"
     ),
 
 ]

@@ -151,3 +151,11 @@ SIMPLE_JWT = {
     'USER_ID_CLAIM': 'user_id',
 }
 
+# Reconnaissance faciale ("fake" pour les tests/démo, "aws" pour Rekognition)
+FACE_ENGINE = os.environ.get("FACE_ENGINE", "fake")
+FACE_MATCH_THRESHOLD = float(os.environ.get("FACE_MATCH_THRESHOLD", "90"))
+AWS_REGION = os.environ.get("AWS_REGION", "eu-west-1")
+AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+DOCUMENT_MATCH_THRESHOLD = float(os.environ.get("DOCUMENT_MATCH_THRESHOLD", "80"))
+DOCUMENT_REVIEW_THRESHOLD = float(os.environ.get("DOCUMENT_REVIEW_THRESHOLD", "65"))
