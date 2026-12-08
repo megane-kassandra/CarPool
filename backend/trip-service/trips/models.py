@@ -67,7 +67,9 @@ class Trip(models.Model):
     seats_available = models.PositiveSmallIntegerField()
 
     vehicle_id = models.UUIDField(null=True, blank=True)  # Vehicle Service, plus tard
+    assigned_company_driver_id = models.UUIDField(null=True, blank=True)
     express_enabled = models.BooleanField(default=False)
+    gps_sharing_enabled = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PUBLISHED, db_index=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -90,3 +92,93 @@ class Trip(models.Model):
     @property
     def seats_booked(self):
         return self.seats_total - self.seats_available
+
+
+class TripLocation(models.Model):
+    """Dernière position uniquement; aucune trace de déplacement n'est conservée."""
+    trip = models.OneToOneField(Trip, on_delete=models.CASCADE, related_name='live_location')
+    latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6)
+    accuracy_m = models.PositiveSmallIntegerField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class VerifiedAsset(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'En attente'
+        VERIFIED = 'VERIFIED', 'Vérifié'
+        REJECTED = 'REJECTED', 'Refusé'
+
+    class Meta:
+        abstract = True
+
+
+class Vehicle(VerifiedAsset):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_id = models.UUIDField(db_index=True)
+    registration = models.CharField(max_length=24, unique=True)
+    make = models.CharField(max_length=80)
+    model_name = models.CharField(max_length=80)
+    capacity = models.PositiveSmallIntegerField()
+    registration_document = models.BinaryField()
+    registration_document_type = models.CharField(max_length=100)
+    insurance_document = models.BinaryField()
+    insurance_document_type = models.CharField(max_length=100)
+    insurance_expires_at = models.DateField()
+    status = models.CharField(max_length=10, choices=VerifiedAsset.Status.choices,
+                              default=VerifiedAsset.Status.PENDING, db_index=True)
+    review_note = models.CharField(max_length=500, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'{self.registration} — {self.make} {self.model_name}'
+
+
+class CompanyDriver(VerifiedAsset):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company_id = models.UUIDField(db_index=True)
+    full_name = models.CharField(max_length=160)
+    license_number = models.CharField(max_length=80)
+    license_document = models.BinaryField()
+    license_document_type = models.CharField(max_length=100)
+    photo = models.BinaryField()
+    photo_content_type = models.CharField(max_length=50)
+    status = models.CharField(max_length=10, choices=VerifiedAsset.Status.choices,
+                              default=VerifiedAsset.Status.PENDING, db_index=True)
+    review_note = models.CharField(max_length=500, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['company_id', 'license_number'], name='uniq_company_license')]
+
+    def __str__(self):
+        return self.full_name
+
+
+class RoadReport(models.Model):
+    class Category(models.TextChoices):
+        TRAFFIC = 'TRAFFIC', 'Embouteillage'
+        OBSTACLE = 'OBSTACLE', 'Obstacle'
+        ROADWORK = 'ROADWORK', 'Travaux'
+        DEGRADED = 'DEGRADED', 'Route dégradée'
+        CLOSED = 'CLOSED', 'Route impraticable'
+
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'À modérer'
+        PUBLISHED = 'PUBLISHED', 'Publié'
+        REJECTED = 'REJECTED', 'Refusé'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    reporter_id = models.UUIDField(db_index=True)
+    category = models.CharField(max_length=12, choices=Category.choices, db_index=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6)
+    description = models.CharField(max_length=500, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ['-created_at']

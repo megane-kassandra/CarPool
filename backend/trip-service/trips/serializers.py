@@ -1,7 +1,7 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Locality, Trip
+from .models import CompanyDriver, Locality, RoadReport, Trip, Vehicle
 
 
 class LocalitySerializer(serializers.ModelSerializer):
@@ -22,6 +22,8 @@ class TripSerializer(serializers.ModelSerializer):
             'id', 'driver_id', 'publisher_account_type', 'origin', 'destination',
             'departure_at', 'price_per_seat', 'seats_total', 'seats_available',
             'vehicle_id', 'express_enabled', 'status', 'created_at',
+            'gps_sharing_enabled',
+            'assigned_company_driver_id',
         )
         read_only_fields = fields
 
@@ -94,3 +96,96 @@ class TripUpdateSerializer(serializers.ModelSerializer):
     
 class SeatsSerializer(serializers.Serializer):
     seats = serializers.IntegerField(min_value=1, max_value=60)
+    express = serializers.BooleanField(required=False, default=False)
+
+
+class TripLocationSerializer(serializers.Serializer):
+    latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90)
+    longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180)
+    accuracy_m = serializers.IntegerField(min_value=0, max_value=65535, required=False, allow_null=True)
+
+
+class VehicleInputSerializer(serializers.Serializer):
+    registration = serializers.CharField(max_length=24)
+    make = serializers.CharField(max_length=80)
+    model_name = serializers.CharField(max_length=80)
+    capacity = serializers.IntegerField(min_value=1, max_value=60)
+    insurance_expires_at = serializers.DateField()
+    registration_document = serializers.FileField()
+    insurance_document = serializers.FileField()
+
+    def validate(self, attrs):
+        for name in ('registration_document', 'insurance_document'):
+            uploaded = attrs[name]
+            if uploaded.size > 10 * 1024 * 1024:
+                raise serializers.ValidationError({name: 'Taille maximale : 10 Mo.'})
+            if uploaded.content_type not in ('application/pdf', 'image/jpeg', 'image/png'):
+                raise serializers.ValidationError({name: 'Formats acceptés : PDF, JPEG ou PNG.'})
+        return attrs
+
+
+class VehicleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Vehicle
+        fields = ('id', 'registration', 'make', 'model_name', 'capacity',
+                  'insurance_expires_at', 'status', 'review_note', 'created_at')
+        read_only_fields = fields
+
+
+class CompanyDriverInputSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=160)
+    license_number = serializers.CharField(max_length=80)
+    license_document = serializers.FileField()
+    photo = serializers.FileField()
+
+    def _validate_file(self, uploaded, image_only=False):
+        if uploaded.size > 10 * 1024 * 1024:
+            raise serializers.ValidationError('Taille maximale : 10 Mo.')
+        types = ('image/jpeg', 'image/png') if image_only else ('application/pdf', 'image/jpeg', 'image/png')
+        if uploaded.content_type not in types:
+            raise serializers.ValidationError('Formats acceptés : PDF, JPEG ou PNG.' if not image_only else 'Formats acceptés : JPEG ou PNG.')
+        return uploaded
+
+    def validate_license_document(self, uploaded):
+        return self._validate_file(uploaded)
+
+    def validate_photo(self, uploaded):
+        return self._validate_file(uploaded, image_only=True)
+
+
+class CompanyDriverSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CompanyDriver
+        fields = ('id', 'full_name', 'license_number', 'status', 'review_note', 'created_at')
+        read_only_fields = fields
+
+
+class CompanyDriverAssignmentSerializer(serializers.Serializer):
+    driver_id = serializers.UUIDField()
+
+
+class RouteRequestSerializer(serializers.Serializer):
+    origin_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90)
+    origin_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180)
+    destination_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90)
+    destination_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180)
+
+
+class ExpressPickupSerializer(serializers.Serializer):
+    latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90)
+    longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180)
+
+
+class RoadReportCreateSerializer(serializers.ModelSerializer):
+    latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90)
+    longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180)
+
+    class Meta:
+        model = RoadReport
+        fields = ('category', 'latitude', 'longitude', 'description')
+
+
+class RoadReportSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RoadReport
+        fields = ('id', 'category', 'latitude', 'longitude', 'description', 'created_at', 'expires_at')

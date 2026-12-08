@@ -1,18 +1,27 @@
 import logging
+import hmac
+import secrets
 from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import trip_client
-from .models import Reservation
-from .serializers import ReservationCreateSerializer, ReservationSerializer
+from . import user_client
+from .models import IncidentReport, Notification, Reservation, SOSAlert, TripReview
+from .notifications import notify
+from .serializers import (IncidentReportCreateSerializer, IncidentReportSerializer,
+                          NotificationSerializer, SOSAlertSerializer, SOSCreateSerializer,
+                          TripReviewCreateSerializer, TripReviewSerializer,
+                          ReservationCreateSerializer, ReservationSerializer)
 from .services import close_reservation
 from .trip_client import NotEnoughSeats, TripNotFound, TripServiceUnavailable
 
@@ -36,6 +45,19 @@ class ReservationListCreateView(APIView):
         trip_id = s.validated_data['trip_id']
         seats = s.validated_data['seats']
         user_id = str(request.user.id)
+        if not (request.auth or {}).get('phone_verified', False):
+            return Response({'detail': 'Confirmez votre numéro de téléphone avant de réserver.'}, status=403)
+
+        try:
+            passenger_verified = user_client.is_verified(user_id)
+        except trip_client.TripNotFound:
+            return Response({'detail': 'Conducteur affecté indisponible.'}, status=404)
+        except trip_client.TripServiceUnavailable:
+            return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+        except user_client.UserServiceUnavailable:
+            return Response({'detail': 'Service des profils indisponible.'}, status=503)
+        if not passenger_verified:
+            return Response({'detail': 'La vérification de votre identité est nécessaire pour réserver.'}, status=403)
 
         # 1. Vérifications avant de toucher aux places
         try:
@@ -45,8 +67,22 @@ class ReservationListCreateView(APIView):
         except TripServiceUnavailable:
             return Response({'detail': 'Service des trajets indisponible.'}, status=503)
 
-        if trip['status'] != 'PUBLISHED':
+        pickup_latitude = s.validated_data.get('pickup_latitude')
+        pickup_longitude = s.validated_data.get('pickup_longitude')
+        is_express = pickup_latitude is not None
+        if trip['status'] != 'PUBLISHED' and not (is_express and trip['status'] == 'IN_PROGRESS'):
             return Response({'detail': "Ce trajet n'est plus disponible."}, status=409)
+        if is_express:
+            if not trip.get('express_enabled'):
+                return Response({'detail': 'Ce trajet n’accepte pas les réservations express.'}, status=409)
+            try:
+                compatible = trip_client.express_pickup_compatible(
+                    trip_id, pickup_latitude, pickup_longitude,
+                )
+            except TripServiceUnavailable:
+                return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+            if not compatible:
+                return Response({'detail': 'Le point de prise en charge est trop éloigné du véhicule.'}, status=409)
         if str(trip['driver_id']) == user_id:
             return Response({'detail': 'Vous ne pouvez pas réserver votre propre trajet.'}, status=403)
         if Reservation.objects.filter(trip_id=trip_id, passenger_id=user_id,
@@ -55,7 +91,7 @@ class ReservationListCreateView(APIView):
 
         # 2. Retirer les places (atomique côté Trip Service)
         try:
-            info = trip_client.reserve_seats(trip_id, seats)
+            info = trip_client.reserve_seats(trip_id, seats, express=is_express)
         except NotEnoughSeats:
             return Response({'detail': 'Pas assez de places disponibles.'}, status=409)
         except TripNotFound:
@@ -70,12 +106,19 @@ class ReservationListCreateView(APIView):
                     trip_id=trip_id, passenger_id=user_id, driver_id=info['driver_id'],
                     seats=seats, price_per_seat=info['price_per_seat'],
                     expires_at=timezone.now() + timedelta(minutes=settings.PAYMENT_WINDOW_MINUTES),
+                    is_express=is_express, pickup_latitude=pickup_latitude,
+                    pickup_longitude=pickup_longitude,
                 )
         except Exception as exc:
             self._give_back(trip_id, seats)
             if isinstance(exc, IntegrityError):  # deux demandes simultanées du même passager
                 return Response({'detail': 'Vous avez déjà une réservation sur ce trajet.'}, status=409)
             raise
+
+        notify(reservation.driver_id, reservation,
+               'EXPRESS_REQUESTED' if is_express else 'BOOKING_REQUESTED',
+               'Vous avez reçu une demande express.' if is_express
+               else 'Vous avez reçu une nouvelle demande de réservation.')
 
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_201_CREATED)
 
@@ -111,6 +154,52 @@ class ReservationDetailView(APIView):
         return Response(ReservationSerializer(reservation).data)
 
 
+class ReservationParticipantView(APIView):
+    """Photo et fiche de l'autre participant, accessibles dans la fenêtre prévue."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        reservation = Reservation.objects.filter(
+            pk=pk, status__in=[Reservation.Status.CONFIRMED, Reservation.Status.COMPLETED],
+        ).filter(Q(passenger_id=request.user.id) | Q(driver_id=request.user.id)).first()
+        if reservation is None:
+            return Response({'detail': 'Réservation confirmée introuvable.'}, status=404)
+
+        try:
+            trip = trip_client.get_trip(reservation.trip_id)
+        except (trip_client.TripNotFound, trip_client.TripServiceUnavailable):
+            return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+        departure_at = parse_datetime(trip.get('departure_at', ''))
+        if departure_at is None or timezone.now() > departure_at + timedelta(hours=24):
+            return Response({'detail': 'La période de visibilité des participants est terminée.'}, status=410)
+
+        other_user_id = (reservation.driver_id if str(request.user.id) == str(reservation.passenger_id)
+                         else reservation.passenger_id)
+        wants_photo = request.query_params.get('photo') == '1'
+        try:
+            if (str(request.user.id) == str(reservation.passenger_id)
+                    and trip.get('publisher_account_type') == 'COMPANY'):
+                card = trip_client.get_assigned_driver_card(reservation.trip_id, photo=wants_photo)
+                if wants_photo:
+                    response = HttpResponse(card.content, content_type=card.headers.get('Content-Type', 'application/octet-stream'))
+                    response['Cache-Control'] = 'private, no-store'
+                    return response
+                return Response(card)
+            if wants_photo:
+                image = user_client.get_photo(other_user_id)
+                if image is None:
+                    return Response({'detail': 'Photo vérifiée indisponible.'}, status=404)
+                response = HttpResponse(image.content, content_type=image.headers.get('Content-Type', 'application/octet-stream'))
+                response['Cache-Control'] = 'private, no-store'
+                return response
+            card = user_client.get_card(other_user_id)
+        except user_client.UserServiceUnavailable:
+            return Response({'detail': 'Service des profils indisponible.'}, status=503)
+        if card is None:
+            return Response({'detail': 'Profil introuvable.'}, status=404)
+        return Response(card)
+
+
 class ReservationPayView(APIView):
     """Paiement SIMULÉ : passe la réservation de « en attente » à « confirmée »."""
 
@@ -131,14 +220,57 @@ class ReservationPayView(APIView):
                 return Response({'detail': 'Service des trajets indisponible.'}, status=503)
             return Response({'detail': 'Le délai de paiement est dépassé : réservation expirée.'}, status=409)
 
+        # Le code est à usage unique et n'est renvoyé qu'à cette confirmation.
+        departure_code = f'{secrets.randbelow(1_000_000):06d}'
         updated = Reservation.objects.filter(
             pk=pk, status=Reservation.Status.PENDING_PAYMENT, expires_at__gt=now,
-        ).update(status=Reservation.Status.CONFIRMED, updated_at=now)
+        ).update(
+            status=Reservation.Status.CONFIRMED,
+            departure_code_digest=Reservation.digest_departure_code(departure_code),
+            departure_code_used_at=None,
+            updated_at=now,
+        )
         if not updated:
             return Response({'detail': 'Cette réservation ne peut pas être payée.'}, status=409)
 
         reservation.refresh_from_db()
-        return Response(ReservationSerializer(reservation).data)
+        notify(reservation.driver_id, reservation, 'BOOKING_CONFIRMED',
+               'Une réservation a été confirmée pour votre trajet.')
+        return Response({**ReservationSerializer(reservation).data,
+                         'departure_code': departure_code})
+
+
+class DepartureCodeVerifyView(APIView):
+    """Le conducteur valide une seule fois le code remis par le passager."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        code = request.data.get('code')
+        if not isinstance(code, str) or len(code) != 6 or not code.isdigit():
+            return Response({'code': 'Saisissez le code à 6 chiffres.'}, status=400)
+
+        now = timezone.now()
+        reservation = Reservation.objects.filter(
+            pk=pk, driver_id=request.user.id,
+            status=Reservation.Status.CONFIRMED,
+            departure_code_used_at__isnull=True,
+        ).first()
+        if reservation is None:
+            return Response({'detail': 'Réservation introuvable ou code déjà utilisé.'}, status=404)
+
+        digest = Reservation.digest_departure_code(code)
+        if not hmac.compare_digest(reservation.departure_code_digest, digest):
+            return Response({'detail': 'Code de départ invalide.'}, status=400)
+
+        updated = Reservation.objects.filter(
+            pk=pk, status=Reservation.Status.CONFIRMED,
+            departure_code_used_at__isnull=True,
+            departure_code_digest=digest,
+        ).update(departure_code_used_at=now, updated_at=now)
+        if not updated:
+            return Response({'detail': 'Code déjà utilisé.'}, status=409)
+        return Response({'detail': 'Code validé.', 'verified_at': now})
 
 
 class ReservationCancelView(APIView):
@@ -157,7 +289,119 @@ class ReservationCancelView(APIView):
         if not done:
             return Response({'detail': 'Cette réservation ne peut plus être annulée.'}, status=409)
         reservation.refresh_from_db()
+        notify(reservation.driver_id, reservation, 'BOOKING_CANCELLED',
+               'Une réservation de votre trajet a été annulée.')
         return Response(ReservationSerializer(reservation).data)
+
+
+class NotificationListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        items = Notification.objects.filter(user_id=request.user.id)
+        return Response(NotificationSerializer(items, many=True).data)
+
+
+class NotificationReadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        now = timezone.now()
+        updated = Notification.objects.filter(pk=pk, user_id=request.user.id,
+                                              read_at__isnull=True).update(read_at=now)
+        if not updated:
+            item = Notification.objects.filter(pk=pk, user_id=request.user.id).first()
+            if item is None:
+                return Response({'detail': 'Notification introuvable.'}, status=404)
+        item = Notification.objects.get(pk=pk)
+        return Response(NotificationSerializer(item).data)
+
+
+class ReservationSOSView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        reservation = Reservation.objects.filter(
+            pk=pk, status=Reservation.Status.CONFIRMED,
+        ).filter(Q(passenger_id=request.user.id) | Q(driver_id=request.user.id)).first()
+        if reservation is None:
+            return Response({'detail': 'Seul un participant à une réservation confirmée peut lancer une alerte.'}, status=404)
+        serializer = SOSCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        alert = serializer.save(reservation=reservation, reporter_id=request.user.id)
+        other_user_id = (reservation.driver_id if str(request.user.id) == str(reservation.passenger_id)
+                         else reservation.passenger_id)
+        notify(other_user_id, reservation, 'SOS_ALERT', 'Un participant a déclenché une alerte SOS.')
+        return Response(SOSAlertSerializer(alert).data, status=201)
+
+    def get(self, request, pk):
+        reservation = Reservation.objects.filter(pk=pk).filter(
+            Q(passenger_id=request.user.id) | Q(driver_id=request.user.id),
+        ).first()
+        if reservation is None:
+            return Response({'detail': 'Réservation introuvable.'}, status=404)
+        alerts = SOSAlert.objects.filter(reservation=reservation)
+        return Response(SOSAlertSerializer(alerts, many=True).data)
+
+
+class IncidentReportListCreateView(APIView):
+    """Un participant peut déclarer un incident et consulter ses signalements."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        reports = IncidentReport.objects.filter(reporter_id=request.user.id)
+        return Response(IncidentReportSerializer(reports, many=True).data)
+
+    def post(self, request):
+        serializer = IncidentReportCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reservation = serializer.validated_data['reservation']
+        user_id = str(request.user.id)
+        if user_id not in (str(reservation.passenger_id), str(reservation.driver_id)):
+            return Response({'detail': 'Seuls les participants peuvent signaler cette réservation.'},
+                            status=403)
+        report = serializer.save(reporter_id=request.user.id)
+        return Response(IncidentReportSerializer(report).data, status=201)
+
+
+class ReservationReviewView(APIView):
+    """Chaque participant peut noter l'autre après la fin du trajet."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        reservation = Reservation.objects.filter(pk=pk, status=Reservation.Status.COMPLETED).first()
+        if reservation is None:
+            return Response({'detail': 'Seule une réservation terminée peut être évaluée.'}, status=409)
+        reviewer_id = str(request.user.id)
+        if reviewer_id == str(reservation.passenger_id):
+            target_id = reservation.driver_id
+        elif reviewer_id == str(reservation.driver_id):
+            target_id = reservation.passenger_id
+        else:
+            return Response({'detail': 'Seuls les participants peuvent évaluer ce trajet.'}, status=403)
+        serializer = TripReviewCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            review = serializer.save(reservation=reservation, reviewer_id=reviewer_id,
+                                     reviewed_user_id=target_id)
+        except IntegrityError:
+            return Response({'detail': 'Vous avez déjà évalué cette réservation.'}, status=409)
+        try:
+            user_client.record_rating(target_id, review.id, review.rating)
+            review.rating_synced = True
+            review.save(update_fields=['rating_synced'])
+        except user_client.UserServiceUnavailable:
+            logger.warning('Note %s en attente de synchronisation vers User Service', review.id)
+        return Response(TripReviewSerializer(review).data, status=201)
+
+
+class UserReviewListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, user_id):
+        reviews = TripReview.objects.filter(reviewed_user_id=user_id)
+        return Response(TripReviewSerializer(reviews, many=True).data)
     
 
 class InternalReservationView(APIView):
@@ -180,3 +424,66 @@ class InternalReservationView(APIView):
             'driver_id': str(reservation.driver_id),
             'status': reservation.status,
         })
+
+
+class InternalTripCompleteView(APIView):
+    """Appel du Trip Service à la fin effective d'un trajet."""
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def post(self, request, trip_id):
+        now = timezone.now()
+        reservations = Reservation.objects.filter(
+            trip_id=trip_id, status=Reservation.Status.CONFIRMED,
+        )
+        for reservation in reservations.iterator():
+            notify(reservation.passenger_id, reservation, 'TRIP_COMPLETED',
+                   'Le trajet est terminé. Vous pouvez maintenant laisser une évaluation.')
+        reservations.update(status=Reservation.Status.COMPLETED, updated_at=now)
+        return Response({'detail': 'Réservations du trajet mises à jour.'})
+
+
+class InternalTripTrackingAccessView(APIView):
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def get(self, request, trip_id, user_id):
+        allowed = Reservation.objects.filter(
+            trip_id=trip_id, passenger_id=user_id, status=Reservation.Status.CONFIRMED,
+        ).exists()
+        if not allowed:
+            return Response({'detail': 'Accès au suivi refusé.'}, status=404)
+        return Response({'allowed': True})
+
+
+class InternalTripDriverChangedView(APIView):
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def post(self, request, trip_id):
+        driver_name = request.data.get('driver_name', '').strip()
+        if not driver_name:
+            return Response({'driver_name': 'Nom obligatoire.'}, status=400)
+        reservations = Reservation.objects.filter(
+            trip_id=trip_id, status=Reservation.Status.CONFIRMED,
+        )
+        for reservation in reservations.iterator():
+            notify(reservation.passenger_id, reservation, 'DRIVER_CHANGED',
+                   f"Le conducteur affecté a changé : {driver_name}.")
+        return Response({'detail': 'Participants notifiés.'})
+
+
+class InternalTripCancelledView(APIView):
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def post(self, request, trip_id):
+        now = timezone.now()
+        active = Reservation.objects.filter(
+            trip_id=trip_id, status__in=Reservation.ACTIVE_STATUSES,
+        )
+        for reservation in active.iterator():
+            notify(reservation.passenger_id, reservation, 'TRIP_CANCELLED',
+                   'Le trajet a été annulé par le conducteur.')
+        active.update(status=Reservation.Status.CANCELLED, cancelled_at=now, updated_at=now)
+        return Response({'detail': 'Réservations annulées et participants notifiés.'})

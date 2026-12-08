@@ -74,9 +74,10 @@ class CaptureSerializer(serializers.Serializer):
 class InternalCardSerializer(PublicProfileSerializer):
     """Ce que le Booking Service demande pour afficher l'autre participant d'une réservation."""
     has_photo = serializers.SerializerMethodField()
+    is_verified = serializers.BooleanField(read_only=True)
 
     class Meta(PublicProfileSerializer.Meta):
-        fields = PublicProfileSerializer.Meta.fields + ['has_photo']
+        fields = PublicProfileSerializer.Meta.fields + ['has_photo', 'is_verified']
 
     def get_has_photo(self, obj):
         return bool(obj.photo) and obj.is_verified

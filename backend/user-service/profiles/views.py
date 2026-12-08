@@ -1,4 +1,6 @@
 from django.conf import settings
+from django.db import transaction
+from django.db.models import F
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -11,7 +13,7 @@ from rest_framework.views import APIView
 from .face_engine import FaceEngineError, get_engine
 from datetime import timedelta
 
-from .models import FaceAttempt, Profile
+from .models import FaceAttempt, Profile, RatingEvent
 from .permissions import HasInternalKey
 from .serializers import (
     CaptureSerializer, FaceLoginSerializer, MyProfileSerializer,
@@ -223,3 +225,35 @@ class InternalPhotoView(APIView):
         response = HttpResponse(bytes(profile.photo), content_type=profile.photo_content_type)
         response['Cache-Control'] = 'private, no-store'
         return response
+
+
+class InternalRatingView(APIView):
+    """Incrémente la note d'un profil une fois par identifiant d'avis."""
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def post(self, request, user_id):
+        from rest_framework import serializers
+
+        class RatingInputSerializer(serializers.Serializer):
+            review_id = serializers.UUIDField()
+            rating = serializers.IntegerField(min_value=1, max_value=5)
+
+        serializer = RatingInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        review_id = serializer.validated_data['review_id']
+        rating = serializer.validated_data['rating']
+        with transaction.atomic():
+            existing = RatingEvent.objects.filter(review_id=review_id).first()
+            if existing:
+                if str(existing.user_id) != str(user_id) or existing.rating != rating:
+                    return Response({'detail': 'Identifiant d’avis déjà utilisé.'}, status=409)
+                return Response({'updated': False, 'duplicate': True})
+            profile, _ = Profile.objects.get_or_create(user_id=user_id)
+            RatingEvent.objects.create(review_id=review_id, user_id=user_id, rating=rating)
+            Profile.objects.filter(pk=profile.pk).update(
+                rating_sum=F('rating_sum') + rating,
+                rating_count=F('rating_count') + 1,
+                updated_at=timezone.now(),
+            )
+        return Response({'updated': True})

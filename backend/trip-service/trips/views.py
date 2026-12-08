@@ -1,17 +1,28 @@
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+from datetime import timedelta
+from math import asin, cos, radians, sin, sqrt
+import requests
+from django.conf import settings
+from django.db import IntegrityError
+from django.http import HttpResponse
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticatedOrReadOnly,IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.parsers import MultiPartParser
 from rest_framework.views import APIView
 from django.db.models import F
 from django.db.models.functions import Least
 
 
 from .permissions import HasInternalKey
-from .models import Locality, Trip
+from .models import CompanyDriver, Locality, RoadReport, Trip, TripLocation, Vehicle
 from .serializers import (
-    LocalitySerializer, TripCreateSerializer, TripSerializer, TripUpdateSerializer, SeatsSerializer
+    LocalitySerializer, TripCreateSerializer, TripSerializer, TripUpdateSerializer,
+    SeatsSerializer, TripLocationSerializer, VehicleInputSerializer, VehicleSerializer,
+    CompanyDriverInputSerializer, CompanyDriverSerializer, CompanyDriverAssignmentSerializer,
+    RouteRequestSerializer, RoadReportCreateSerializer, RoadReportSerializer,
+    ExpressPickupSerializer
 )
 
 def _truthy(value, default=True):
@@ -72,11 +83,92 @@ class TripListCreateView(APIView):
     def post(self, request):
         serializer = TripCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        account_type = (request.auth or {}).get('account_type', 'INDIVIDUAL')
+        if not (request.auth or {}).get('phone_verified', False):
+            return Response({'detail': 'Confirmez votre numéro de téléphone avant de publier.'}, status=403)
+        if account_type != 'COMPANY':
+            from . import user_client
+            try:
+                verified = user_client.is_verified(request.user.id)
+            except user_client.UserServiceUnavailable:
+                return Response({'detail': 'Service des profils indisponible.'}, status=503)
+            if not verified:
+                return Response({'detail': 'La vérification du permis est nécessaire pour publier un trajet.'}, status=403)
+        vehicle_id = serializer.validated_data.get('vehicle_id')
+        vehicle = Vehicle.objects.filter(
+            pk=vehicle_id, owner_id=request.user.id, status=Vehicle.Status.VERIFIED,
+        ).first()
+        if vehicle is None:
+            return Response({'vehicle_id': 'Un véhicule vérifié vous appartenant est obligatoire.'}, status=409)
+        if vehicle.insurance_expires_at < serializer.validated_data['departure_at'].date():
+            return Response({'vehicle_id': 'L’assurance du véhicule ne couvrira pas la date du trajet.'}, status=409)
+        if vehicle.capacity < serializer.validated_data['seats_total']:
+            return Response({'seats_total': 'La capacité du véhicule est insuffisante.'}, status=400)
         trip = serializer.save(
             driver_id=request.user.id,
-            publisher_account_type=request.auth.get('account_type', 'INDIVIDUAL'),
+            publisher_account_type=account_type,
         )
         return Response(TripSerializer(trip).data, status=status.HTTP_201_CREATED)
+
+
+class VehicleListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser]
+
+    def get(self, request):
+        vehicles = Vehicle.objects.filter(owner_id=request.user.id)
+        return Response(VehicleSerializer(vehicles, many=True).data)
+
+    def post(self, request):
+        serializer = VehicleInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        registration_document = values.pop('registration_document')
+        insurance_document = values.pop('insurance_document')
+        values['registration'] = values['registration'].strip().upper()
+        try:
+            vehicle = Vehicle.objects.create(
+                **values, owner_id=request.user.id,
+                registration_document=registration_document.read(),
+                registration_document_type=registration_document.content_type,
+                insurance_document=insurance_document.read(),
+                insurance_document_type=insurance_document.content_type,
+            )
+        except IntegrityError:
+            return Response({'registration': 'Cette immatriculation est déjà enregistrée.'}, status=409)
+        return Response(VehicleSerializer(vehicle).data, status=201)
+
+
+class CompanyDriverListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser]
+
+    def _is_company(self, request):
+        return (request.auth or {}).get('account_type') == 'COMPANY'
+
+    def get(self, request):
+        if not self._is_company(request):
+            return Response({'detail': 'Fonction réservée aux comptes compagnie.'}, status=403)
+        drivers = CompanyDriver.objects.filter(company_id=request.user.id)
+        return Response(CompanyDriverSerializer(drivers, many=True).data)
+
+    def post(self, request):
+        if not self._is_company(request):
+            return Response({'detail': 'Fonction réservée aux comptes compagnie.'}, status=403)
+        serializer = CompanyDriverInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        document = values.pop('license_document')
+        photo = values.pop('photo')
+        try:
+            driver = CompanyDriver.objects.create(
+                **values, company_id=request.user.id,
+                license_document=document.read(), license_document_type=document.content_type,
+                photo=photo.read(), photo_content_type=photo.content_type,
+            )
+        except IntegrityError:
+            return Response({'license_number': 'Ce permis est déjà enregistré pour votre compagnie.'}, status=409)
+        return Response(CompanyDriverSerializer(driver).data, status=201)
     
 
 class MyTripsView(generics.ListAPIView):
@@ -124,10 +216,281 @@ class TripCancelView(APIView):
             return Response({'detail': "Ce trajet n'est pas le vôtre."}, status=403)
         if trip.status != Trip.Status.PUBLISHED:
             return Response({'detail': 'Seul un trajet publié peut être annulé.'}, status=409)
+        from . import booking_client
+        try:
+            booking_client.cancel_trip(trip.id)
+        except booking_client.BookingServiceUnavailable:
+            return Response({'detail': 'Service des réservations indisponible; le trajet reste actif.'}, status=503)
         trip.status = Trip.Status.CANCELLED
         trip.save(update_fields=['status', 'updated_at'])
         # Plus tard : publier l'événement TripCancelled (RabbitMQ) pour prévenir les passagers.
         return Response(TripSerializer(trip).data)
+
+
+class TripLifecycleView(APIView):
+    """Démarrage et fin explicites, pilotés uniquement par le conducteur du trajet."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, action):
+        trip = Trip.objects.filter(pk=pk).first()
+        if trip is None:
+            return Response({'detail': 'Trajet introuvable.'}, status=404)
+        if str(trip.driver_id) != str(request.user.id):
+            return Response({'detail': "Ce trajet n'est pas le vôtre."}, status=403)
+
+        if action == 'start':
+            if trip.status != Trip.Status.PUBLISHED:
+                return Response({'detail': 'Seul un trajet publié peut démarrer.'}, status=409)
+            if trip.departure_at > timezone.now():
+                return Response({'detail': 'Le départ est prévu dans le futur.'}, status=409)
+            vehicle = Vehicle.objects.filter(
+                pk=trip.vehicle_id, owner_id=trip.driver_id,
+                status=Vehicle.Status.VERIFIED,
+                insurance_expires_at__gte=timezone.localdate(),
+            ).first()
+            if vehicle is None:
+                return Response({'detail': 'Le véhicule ou son assurance n’est plus valide.'}, status=409)
+            if trip.publisher_account_type == 'COMPANY':
+                assigned = CompanyDriver.objects.filter(
+                    pk=trip.assigned_company_driver_id,
+                    company_id=trip.driver_id,
+                    status=CompanyDriver.Status.VERIFIED,
+                ).exists()
+                if not assigned:
+                    return Response({'detail': 'Un conducteur de compagnie vérifié doit être affecté avant le départ.'}, status=409)
+            trip.status = Trip.Status.IN_PROGRESS
+        elif action == 'complete':
+            if trip.status != Trip.Status.IN_PROGRESS:
+                return Response({'detail': 'Seul un trajet en cours peut être terminé.'}, status=409)
+            from . import booking_client
+            try:
+                booking_client.complete_trip(trip.id)
+            except booking_client.BookingServiceUnavailable:
+                return Response({'detail': 'Service des réservations indisponible.'}, status=503)
+            trip.status = Trip.Status.COMPLETED
+        else:
+            return Response({'detail': 'Action inconnue.'}, status=404)
+
+        trip.save(update_fields=['status', 'updated_at'])
+        return Response(TripSerializer(trip).data)
+
+
+class TripAssignCompanyDriverView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        trip = Trip.objects.filter(pk=pk).first()
+        if trip is None:
+            return Response({'detail': 'Trajet introuvable.'}, status=404)
+        if str(trip.driver_id) != str(request.user.id) or trip.publisher_account_type != 'COMPANY':
+            return Response({'detail': 'Seul le responsable de la compagnie peut affecter un conducteur.'}, status=403)
+        if trip.status != Trip.Status.PUBLISHED:
+            return Response({'detail': 'Le conducteur ne peut être changé que sur un trajet publié.'}, status=409)
+        serializer = CompanyDriverAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        driver = CompanyDriver.objects.filter(
+            pk=serializer.validated_data['driver_id'], company_id=request.user.id,
+            status=CompanyDriver.Status.VERIFIED,
+        ).first()
+        if driver is None:
+            return Response({'driver_id': 'Conducteur vérifié de votre compagnie introuvable.'}, status=409)
+        old_driver_id = trip.assigned_company_driver_id
+        if str(old_driver_id) == str(driver.id):
+            return Response(TripSerializer(trip).data)
+        trip.assigned_company_driver_id = driver.id
+        trip.save(update_fields=['assigned_company_driver_id', 'updated_at'])
+        from . import booking_client
+        try:
+            booking_client.notify_driver_change(trip.id, driver.full_name)
+        except booking_client.BookingServiceUnavailable:
+            return Response({'detail': 'Affectation enregistrée, mais le service de notifications est indisponible.',
+                             'assigned_company_driver_id': str(driver.id)}, status=202)
+        return Response(TripSerializer(trip).data)
+
+
+class TripGpsSharingView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        trip = Trip.objects.filter(pk=pk).first()
+        if trip is None:
+            return Response({'detail': 'Trajet introuvable.'}, status=404)
+        if str(trip.driver_id) != str(request.user.id):
+            return Response({'detail': "Seul le conducteur peut gérer le partage GPS."}, status=403)
+        enabled = request.data.get('enabled')
+        if not isinstance(enabled, bool):
+            return Response({'enabled': 'Valeur booléenne attendue.'}, status=400)
+        trip.gps_sharing_enabled = enabled
+        trip.save(update_fields=['gps_sharing_enabled', 'updated_at'])
+        if not enabled:
+            TripLocation.objects.filter(trip=trip).delete()
+        return Response({'gps_sharing_enabled': enabled})
+
+
+class TripLocationView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        trip = Trip.objects.filter(pk=pk, status=Trip.Status.IN_PROGRESS,
+                                   gps_sharing_enabled=True).first()
+        if trip is None:
+            return Response({'detail': 'Suivi GPS indisponible.'}, status=404)
+        is_driver = str(trip.driver_id) == str(request.user.id)
+        if not is_driver:
+            from . import booking_client
+            try:
+                allowed = booking_client.can_view_tracking(trip.id, request.user.id)
+            except booking_client.BookingServiceUnavailable:
+                return Response({'detail': 'Service des réservations indisponible.'}, status=503)
+            if not allowed:
+                return Response({'detail': 'Accès au suivi refusé.'}, status=404)
+        location = TripLocation.objects.filter(trip=trip).first()
+        if location is None:
+            return Response({'detail': 'Aucune position reçue.'}, status=404)
+        response = Response({
+            'trip_id': str(trip.id), 'latitude': location.latitude,
+            'longitude': location.longitude, 'accuracy_m': location.accuracy_m,
+            'updated_at': location.updated_at,
+        })
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+    def post(self, request, pk):
+        trip = Trip.objects.filter(pk=pk).first()
+        if trip is None:
+            return Response({'detail': 'Trajet introuvable.'}, status=404)
+        if str(trip.driver_id) != str(request.user.id):
+            return Response({'detail': 'Seul le conducteur peut transmettre sa position.'}, status=403)
+        if trip.status != Trip.Status.IN_PROGRESS or not trip.gps_sharing_enabled:
+            return Response({'detail': 'Le trajet doit être en cours et le partage activé.'}, status=409)
+        serializer = TripLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        location, _ = TripLocation.objects.update_or_create(
+            trip=trip, defaults=serializer.validated_data,
+        )
+        return Response({'updated_at': location.updated_at}, status=200)
+
+
+class DirectionsView(APIView):
+    """Proxy serveur vers Mapbox; le secret n'est jamais exposé au mobile."""
+    permission_classes = []
+
+    def post(self, request):
+        serializer = RouteRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not settings.MAPBOX_ACCESS_TOKEN:
+            return Response({'detail': 'La cartographie Mapbox n’est pas configurée.'}, status=503)
+        data = serializer.validated_data
+        coords = '{},{};{},{}'.format(
+            data['origin_longitude'], data['origin_latitude'],
+            data['destination_longitude'], data['destination_latitude'],
+        )
+        try:
+            response = requests.get(
+                f'https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{coords}',
+                params={
+                    'access_token': settings.MAPBOX_ACCESS_TOKEN,
+                    'alternatives': 'true', 'overview': 'full', 'geometries': 'geojson',
+                    'steps': 'true', 'annotations': 'congestion,distance,duration',
+                }, timeout=10,
+            )
+        except requests.RequestException:
+            return Response({'detail': 'Service cartographique indisponible.'}, status=503)
+        if response.status_code != 200:
+            return Response({'detail': 'Mapbox n’a pas pu calculer cet itinéraire.',
+                             'provider_status': response.status_code}, status=503)
+        try:
+            payload = response.json()
+        except ValueError:
+            return Response({'detail': 'Réponse cartographique invalide.'}, status=503)
+        routes = payload.get('routes', [])
+        traffic_available = any(
+            any(level != 'unknown' for level in leg.get('annotation', {}).get('congestion', []))
+            for route in routes for leg in route.get('legs', [])
+        )
+        return Response({
+            'source': 'Mapbox Directions API',
+            'generated_at': timezone.now(),
+            'traffic_available': traffic_available,
+            'traffic_status': 'available' if traffic_available else 'unknown',
+            'routes': routes,
+        })
+
+
+class RoadReportListCreateView(APIView):
+    def get_permissions(self):
+        return [IsAuthenticated()] if self.request.method == 'POST' else []
+
+    def get(self, request):
+        reports = RoadReport.objects.filter(
+            status=RoadReport.Status.PUBLISHED, expires_at__gt=timezone.now(),
+        )
+        return Response(RoadReportSerializer(reports, many=True).data)
+
+    def post(self, request):
+        serializer = RoadReportCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report = serializer.save(
+            reporter_id=request.user.id,
+            expires_at=timezone.now() + timedelta(hours=6),
+        )
+        return Response(RoadReportSerializer(report).data, status=201)
+
+
+class InternalCompanyDriverCardView(APIView):
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def get(self, request, trip_id):
+        trip = Trip.objects.filter(pk=trip_id, publisher_account_type='COMPANY').first()
+        if trip is None or not trip.assigned_company_driver_id:
+            return Response({'detail': 'Conducteur affecté introuvable.'}, status=404)
+        driver = CompanyDriver.objects.filter(
+            pk=trip.assigned_company_driver_id, company_id=trip.driver_id,
+            status=CompanyDriver.Status.VERIFIED,
+        ).first()
+        if driver is None:
+            return Response({'detail': 'Conducteur vérifié introuvable.'}, status=404)
+        if request.query_params.get('photo') == '1':
+            response = HttpResponse(bytes(driver.photo), content_type=driver.photo_content_type)
+            response['Cache-Control'] = 'private, no-store'
+            return response
+        vehicle = Vehicle.objects.filter(pk=trip.vehicle_id).first()
+        return Response({
+            'display_name': driver.full_name,
+            'license_number': driver.license_number,
+            'has_photo': bool(driver.photo),
+            'vehicle_registration': vehicle.registration if vehicle else None,
+            'vehicle_make': vehicle.make if vehicle else None,
+            'vehicle_model': vehicle.model_name if vehicle else None,
+        })
+
+
+class InternalExpressPickupCheckView(APIView):
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def post(self, request, trip_id):
+        serializer = ExpressPickupSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        trip = Trip.objects.filter(
+            pk=trip_id, express_enabled=True, status=Trip.Status.IN_PROGRESS,
+            gps_sharing_enabled=True,
+        ).first()
+        if trip is None:
+            return Response({'detail': 'Réservation express indisponible.'}, status=409)
+        location = TripLocation.objects.filter(trip=trip).first()
+        if location is None or location.updated_at < timezone.now() - timedelta(minutes=3):
+            return Response({'detail': 'Position du véhicule indisponible.'}, status=409)
+        point = serializer.validated_data
+        lat1, lon1 = radians(float(location.latitude)), radians(float(location.longitude))
+        lat2, lon2 = radians(float(point['latitude'])), radians(float(point['longitude']))
+        delta_lat, delta_lon = lat2 - lat1, lon2 - lon1
+        haversine = sin(delta_lat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(delta_lon / 2) ** 2
+        distance_m = 6_371_000 * 2 * asin(sqrt(haversine))
+        if distance_m > settings.EXPRESS_PICKUP_RADIUS_METERS:
+            return Response({'detail': 'Point de prise en charge hors rayon.'}, status=409)
+        return Response({'compatible': True, 'distance_m': round(distance_m)})
     
 # --- Appels internes (Booking Service) : non exposés par la Gateway -------------
 
@@ -145,10 +508,12 @@ class SeatsReserveView(APIView):
         s = SeatsSerializer(data=request.data)
         s.is_valid(raise_exception=True)
         n = s.validated_data['seats']
-        updated = Trip.objects.filter(
-            pk=pk, status=Trip.Status.PUBLISHED,
-            departure_at__gt=timezone.now(), seats_available__gte=n,
-        ).update(seats_available=F('seats_available') - n)
+        qs = Trip.objects.filter(pk=pk, seats_available__gte=n)
+        if s.validated_data['express']:
+            qs = qs.filter(status=Trip.Status.IN_PROGRESS, express_enabled=True, gps_sharing_enabled=True)
+        else:
+            qs = qs.filter(status=Trip.Status.PUBLISHED, departure_at__gt=timezone.now())
+        updated = qs.update(seats_available=F('seats_available') - n)
         trip = Trip.objects.filter(pk=pk).first()
         if trip is None:
             return Response({'detail': 'Trajet introuvable.'}, status=404)

@@ -136,6 +136,10 @@ REST_FRAMEWORK = {
 }
 
 INTERNAL_API_KEY = os.environ['INTERNAL_API_KEY']
+BOOKING_SERVICE_URL = os.getenv('BOOKING_SERVICE_URL', 'http://127.0.0.1:8002')
+MAPBOX_ACCESS_TOKEN = os.getenv('MAPBOX_ACCESS_TOKEN', '')
+USER_SERVICE_URL = os.getenv('USER_SERVICE_URL', 'http://127.0.0.1:8004')
+EXPRESS_PICKUP_RADIUS_METERS = int(os.getenv('EXPRESS_PICKUP_RADIUS_METERS', '10000'))
 
 from datetime import timedelta  # noqa: E402
 

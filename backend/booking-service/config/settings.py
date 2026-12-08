@@ -153,6 +153,7 @@ SIMPLE_JWT = {
 
 # Adresse du Trip Service (appels internes) : on réutilise INTERNAL_API_KEY défini plus haut.
 TRIP_SERVICE_URL = os.getenv('TRIP_SERVICE_URL', 'http://127.0.0.1:8001')
+USER_SERVICE_URL = os.getenv('USER_SERVICE_URL', 'http://127.0.0.1:8004')
 
 # Durée pendant laquelle une réservation attend son paiement avant d'expirer.
 PAYMENT_WINDOW_MINUTES = 15

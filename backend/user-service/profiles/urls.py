@@ -10,4 +10,5 @@ urlpatterns = [
     path('internal/users/<uuid:user_id>/face-verify/', views.InternalFaceVerifyView.as_view()),
     path('internal/users/<uuid:user_id>/card/', views.InternalCardView.as_view()),
     path('internal/users/<uuid:user_id>/photo/', views.InternalPhotoView.as_view()),
+    path('internal/users/<uuid:user_id>/ratings/', views.InternalRatingView.as_view()),
 ]

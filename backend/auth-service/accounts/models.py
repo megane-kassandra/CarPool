@@ -87,3 +87,11 @@ class AuthUser(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.phone_number
+
+
+class PhoneOTP(models.Model):
+    user = models.OneToOneField(AuthUser, on_delete=models.CASCADE, related_name='phone_otp')
+    code_digest = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now=True)

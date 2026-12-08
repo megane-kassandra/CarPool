@@ -73,3 +73,11 @@ class FaceAttempt(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class RatingEvent(models.Model):
+    """Événement idempotent provenant du Booking Service."""
+    review_id = models.UUIDField(primary_key=True)
+    user_id = models.UUIDField(db_index=True)
+    rating = models.PositiveSmallIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)

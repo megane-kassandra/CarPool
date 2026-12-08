@@ -151,3 +151,5 @@ SIMPLE_JWT = {
 }
 # Adresse du User Service (appels internes)
 USER_SERVICE_URL = os.getenv('USER_SERVICE_URL', 'http://127.0.0.1:8004')
+SMS_PROVIDER_URL = os.getenv('SMS_PROVIDER_URL', '')
+SMS_PROVIDER_TOKEN = os.getenv('SMS_PROVIDER_TOKEN', '')

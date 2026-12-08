@@ -1,0 +1,56 @@
+#root { min-height: 100vh; }
+
+.app-shell { position: relative; min-height: 100vh; overflow: hidden; background: #e9eee7; }
+#map-container { position: absolute; inset: 0; }
+.topbar {
+  position: absolute; z-index: 3; top: 22px; left: 30px; right: 30px; height: 66px;
+  display: flex; align-items: center; padding: 0 20px; border: 1px solid #e9eee9;
+  border-radius: 18px; background: rgba(255,255,255,.94); box-shadow: 0 8px 28px #10251b14;
+}
+.brand { display: flex; align-items: center; gap: 10px; color: #163d2a; text-decoration: none; font: 800 21px Manrope, sans-serif; letter-spacing: -1px; }
+.brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; color: white; background: #1f7048; font-size: 20px; }
+.brand-dot { color: #e3a64c; }
+.city-pill { margin: auto; display: flex; align-items: center; gap: 9px; color: #53645a; font-size: 13px; font-weight: 600; }
+.city-dot, .map-caption-dot { width: 8px; height: 8px; border-radius: 50%; background: #dd9d3c; box-shadow: 0 0 0 4px #dd9d3c20; }
+.login-button { border: 0; border-radius: 11px; padding: 11px 17px; color: #fff; background: #1d5738; font-weight: 700; cursor: pointer; }
+.login-button:hover { background: #16472d; }
+.search-panel {
+  position: absolute; z-index: 2; top: 50%; left: clamp(22px, 6vw, 88px); transform: translateY(-42%);
+  width: min(440px, calc(100vw - 44px)); padding: 34px; border: 1px solid #e8ede8;
+  border-radius: 24px; background: #fff; box-shadow: 0 24px 70px #13271d24;
+}
+.eyebrow { margin: 0 0 13px; color: #64816e; font-size: 10px; font-weight: 700; letter-spacing: 1.55px; }
+h1 { margin: 0; color: #193b2a; font: 800 clamp(32px, 4vw, 43px)/1.13 Manrope, sans-serif; letter-spacing: -1.7px; }
+h1 span { color: #368157; }
+.intro { margin: 13px 0 22px; color: #738078; font-size: 14px; line-height: 1.55; }
+.search-wrap { min-height: 50px; }
+.search-wrap mapbox-search-box { display: block; width: 100%; --search-box-border-radius: 12px; }
+.token-message { padding: 14px; border: 1px dashed #d7e1d8; border-radius: 12px; color: #617268; background: #f7faf7; font-size: 12px; line-height: 1.5; }
+.location-button { display: flex; align-items: center; gap: 9px; margin-top: 13px; padding: 0; border: 0; color: #286644; background: transparent; font-size: 13px; font-weight: 700; cursor: pointer; }
+.location-button span { font-size: 19px; }
+.location-button:hover { color: #17462b; }
+.error-message { margin: 10px 0 0; color: #a33b36; font-size: 12px; }
+.coverage-note { display: flex; align-items: center; gap: 9px; margin-top: 27px; padding-top: 19px; border-top: 1px solid #edf1ed; color: #78867d; font-size: 12px; }
+.coverage-note span { color: #d99b3c; }
+.map-caption, .map-attribution-note { position: absolute; z-index: 1; right: 28px; padding: 10px 13px; border-radius: 10px; background: #fff; box-shadow: 0 4px 16px #14281e18; color: #53645a; font-size: 11px; }
+.map-caption { bottom: 28px; display: flex; align-items: center; gap: 9px; font-weight: 700; }
+.map-caption-dot { width: 7px; height: 7px; }
+.map-attribution-note { right: 130px; bottom: 28px; color: #7b877f; }
+.mapboxgl-ctrl-group { overflow: hidden; border-radius: 11px !important; box-shadow: 0 4px 15px #14281e20 !important; }
+.mapboxgl-ctrl-bottom-right { right: 19px; bottom: 83px; }
+
+@media (max-width: 640px) {
+  .topbar { top: 12px; left: 12px; right: 12px; height: 58px; padding: 0 12px; border-radius: 15px; }
+  .brand { font-size: 18px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .city-pill { font-size: 11px; gap: 7px; }
+  .login-button { padding: 9px 11px; font-size: 12px; }
+  .search-panel { top: auto; bottom: 23px; left: 12px; transform: none; width: calc(100vw - 24px); padding: 23px; border-radius: 20px; }
+  .eyebrow { margin-bottom: 9px; font-size: 9px; }
+  h1 { font-size: 32px; }
+  .intro { margin: 9px 0 16px; font-size: 13px; }
+  .coverage-note { margin-top: 19px; padding-top: 14px; }
+  .map-caption { top: 83px; right: 12px; bottom: auto; }
+  .map-attribution-note { display: none; }
+  .mapboxgl-ctrl-bottom-right { right: 6px; bottom: 330px; }
+}

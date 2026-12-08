@@ -37,11 +37,11 @@ def get_trip(trip_id):
     return r.json()
 
 
-def reserve_seats(trip_id, seats):
+def reserve_seats(trip_id, seats, express=False):
     """Retire des places (opération atomique côté Trip Service)."""
     try:
         r = requests.post(_url(f'/internal/trips/{trip_id}/reserve/'),
-                          json={'seats': seats}, headers=_headers(), timeout=TIMEOUT)
+                          json={'seats': seats, 'express': express}, headers=_headers(), timeout=TIMEOUT)
     except requests.RequestException:
         raise TripServiceUnavailable()
     if r.status_code == 200:
@@ -63,3 +63,35 @@ def release_seats(trip_id, seats):
     if r.status_code != 200:
         raise TripServiceUnavailable()
     return r.json()
+
+
+def get_assigned_driver_card(trip_id, photo=False):
+    params = {'photo': '1'} if photo else None
+    try:
+        r = requests.get(
+            _url(f'/internal/trips/{trip_id}/assigned-driver-card/'),
+            params=params, headers=_headers(), timeout=TIMEOUT,
+        )
+    except requests.RequestException:
+        raise TripServiceUnavailable()
+    if r.status_code == 404:
+        raise TripNotFound()
+    if r.status_code != 200:
+        raise TripServiceUnavailable()
+    return r if photo else r.json()
+
+
+def express_pickup_compatible(trip_id, latitude, longitude):
+    try:
+        r = requests.post(
+            _url(f'/internal/trips/{trip_id}/express-pickup-check/'),
+            json={'latitude': str(latitude), 'longitude': str(longitude)},
+            headers=_headers(), timeout=TIMEOUT,
+        )
+    except requests.RequestException:
+        raise TripServiceUnavailable()
+    if r.status_code == 200:
+        return True
+    if r.status_code == 409:
+        return False
+    raise TripServiceUnavailable()

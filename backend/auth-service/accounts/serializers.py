@@ -114,6 +114,7 @@ class CarPoolTokenObtainPairSerializer(TokenObtainPairSerializer):
         token = super().get_token(user)
 
         token["account_type"] = user.account_type
+        token["phone_verified"] = user.phone_verified
 
         return token
 

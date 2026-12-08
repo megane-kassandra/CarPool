@@ -6,6 +6,8 @@ from .views import (
     RefreshView,
     CurrentUserView,
     FaceLoginView,
+    PhoneVerificationStartView,
+    PhoneVerificationConfirmView,
 )
 
 
@@ -40,5 +42,7 @@ urlpatterns = [
         FaceLoginView.as_view(),
         name="login_face"
     ),
+    path('phone-verification/start/', PhoneVerificationStartView.as_view(), name='phone-verification-start'),
+    path('phone-verification/confirm/', PhoneVerificationConfirmView.as_view(), name='phone-verification-confirm'),
 
 ]
