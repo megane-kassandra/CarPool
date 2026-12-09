@@ -1,8 +1,12 @@
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+from django.core.cache import cache
 from datetime import timedelta
 from math import asin, cos, radians, sin, sqrt
+import hashlib
 import requests
+import threading
+import time
 from django.conf import settings
 from django.db import IntegrityError
 from django.http import HttpResponse
@@ -11,6 +15,7 @@ from rest_framework.permissions import IsAuthenticatedOrReadOnly,IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser
 from rest_framework.views import APIView
+from shared.event_bus import publish_event
 from django.db.models import F
 from django.db.models.functions import Least
 
@@ -24,6 +29,11 @@ from .serializers import (
     RouteRequestSerializer, RoadReportCreateSerializer, RoadReportSerializer,
     ExpressPickupSerializer
 )
+
+_nominatim_lock = threading.Lock()
+_last_nominatim_request = 0.0
+_osrm_lock = threading.Lock()
+_last_osrm_request = 0.0
 
 def _truthy(value, default=True):
     """Lit un paramètre d'URL comme booléen : '0', 'false', 'non' => False."""
@@ -108,6 +118,11 @@ class TripListCreateView(APIView):
             driver_id=request.user.id,
             publisher_account_type=account_type,
         )
+        publish_event('trip.published', 'trip-service', {
+            'trip_id': str(trip.id), 'driver_id': str(trip.driver_id),
+            'origin_id': trip.origin_id, 'destination_id': trip.destination_id,
+            'departure_at': trip.departure_at.isoformat(),
+        })
         return Response(TripSerializer(trip).data, status=status.HTTP_201_CREATED)
 
 
@@ -223,7 +238,9 @@ class TripCancelView(APIView):
             return Response({'detail': 'Service des réservations indisponible; le trajet reste actif.'}, status=503)
         trip.status = Trip.Status.CANCELLED
         trip.save(update_fields=['status', 'updated_at'])
-        # Plus tard : publier l'événement TripCancelled (RabbitMQ) pour prévenir les passagers.
+        publish_event('trip.cancelled', 'trip-service', {
+            'trip_id': str(trip.id), 'driver_id': str(trip.driver_id), 'status': trip.status,
+        })
         return Response(TripSerializer(trip).data)
 
 
@@ -272,6 +289,10 @@ class TripLifecycleView(APIView):
             return Response({'detail': 'Action inconnue.'}, status=404)
 
         trip.save(update_fields=['status', 'updated_at'])
+        event_type = 'trip.started' if action == 'start' else 'trip.completed'
+        publish_event(event_type, 'trip-service', {
+            'trip_id': str(trip.id), 'driver_id': str(trip.driver_id), 'status': trip.status,
+        })
         return Response(TripSerializer(trip).data)
 
 
@@ -371,50 +392,125 @@ class TripLocationView(APIView):
         return Response({'updated_at': location.updated_at}, status=200)
 
 
+class PlaceSearchView(APIView):
+    """Recherche explicite de lieux via Nominatim, avec cache et limitation de débit."""
+    permission_classes = []
+
+    def get(self, request):
+        query = request.query_params.get('q', '').strip()
+        if len(query) < 2 or len(query) > 200:
+            return Response({'detail': 'Saisissez un lieu contenant entre 2 et 200 caractères.'}, status=400)
+
+        cache_key = 'osm-place-search:' + hashlib.sha256(query.casefold().encode()).hexdigest()
+        cached_results = cache.get(cache_key)
+        if cached_results is not None:
+            return Response({'results': cached_results, 'source': 'Nominatim / OpenStreetMap', 'cached': True})
+
+        global _last_nominatim_request
+        with _nominatim_lock:
+            now = time.monotonic()
+            wait_seconds = 1.0 - (now - _last_nominatim_request)
+            if wait_seconds > 0:
+                return Response(
+                    {'detail': 'Patientez une seconde avant une nouvelle recherche de lieu.'},
+                    status=429,
+                    headers={'Retry-After': str(max(1, int(wait_seconds + 0.99)))},
+                )
+            _last_nominatim_request = now
+
+        try:
+            response = requests.get(
+                settings.OSM_NOMINATIM_URL,
+                params={'q': query, 'format': 'jsonv2', 'limit': 5, 'countrycodes': 'cm'},
+                headers={'User-Agent': settings.OSM_NOMINATIM_USER_AGENT},
+                timeout=8,
+            )
+        except requests.RequestException:
+            return Response({'detail': 'Le service de recherche OpenStreetMap est indisponible.'}, status=503)
+        if response.status_code == 403:
+            return Response({
+                'detail': 'Nominatim a refusé la requête (403). Vérifiez OSM_NOMINATIM_USER_AGENT : il doit identifier CarPool.',
+                'provider_status': 403,
+            }, status=503)
+        if response.status_code != 200:
+            return Response({
+                'detail': 'Le service de recherche OpenStreetMap est indisponible.',
+                'provider_status': response.status_code,
+            }, status=503)
+        try:
+            places = response.json()
+        except ValueError:
+            return Response({'detail': 'La réponse de recherche OpenStreetMap est invalide.'}, status=503)
+
+        results = [
+            {'lat': place['lat'], 'lon': place['lon'], 'display_name': place['display_name']}
+            for place in places
+            if place.get('lat') and place.get('lon') and place.get('display_name')
+        ]
+        cache.set(cache_key, results, 60 * 60 * 24)
+        return Response({'results': results, 'source': 'Nominatim / OpenStreetMap', 'cached': False})
+
+
 class DirectionsView(APIView):
-    """Proxy serveur vers Mapbox; le secret n'est jamais exposé au mobile."""
+    """Proxy serveur vers OSRM, qui calcule les itinéraires sur le réseau routier OSM."""
     permission_classes = []
 
     def post(self, request):
         serializer = RouteRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not settings.MAPBOX_ACCESS_TOKEN:
-            return Response({'detail': 'La cartographie Mapbox n’est pas configurée.'}, status=503)
         data = serializer.validated_data
+        cache_key = 'osm-route:' + hashlib.sha256(
+            '|'.join(str(data[key]) for key in (
+                'origin_longitude', 'origin_latitude', 'destination_longitude', 'destination_latitude',
+            )).encode()
+        ).hexdigest()
+        cached_route_response = cache.get(cache_key)
+        if cached_route_response is not None:
+            return Response(cached_route_response)
+
+        global _last_osrm_request
+        with _osrm_lock:
+            now = time.monotonic()
+            wait_seconds = 1.0 - (now - _last_osrm_request)
+            if wait_seconds > 0:
+                return Response(
+                    {'detail': 'Patientez une seconde avant un nouveau calcul d’itinéraire.'},
+                    status=429,
+                    headers={'Retry-After': str(max(1, int(wait_seconds + 0.99)))},
+                )
+            _last_osrm_request = now
+
         coords = '{},{};{},{}'.format(
             data['origin_longitude'], data['origin_latitude'],
             data['destination_longitude'], data['destination_latitude'],
         )
         try:
             response = requests.get(
-                f'https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{coords}',
+                f'{settings.OSRM_ROUTING_URL.rstrip("/")}/route/v1/driving/{coords}',
                 params={
-                    'access_token': settings.MAPBOX_ACCESS_TOKEN,
                     'alternatives': 'true', 'overview': 'full', 'geometries': 'geojson',
-                    'steps': 'true', 'annotations': 'congestion,distance,duration',
+                    'steps': 'true',
                 }, timeout=10,
             )
         except requests.RequestException:
-            return Response({'detail': 'Service cartographique indisponible.'}, status=503)
+            return Response({'detail': 'Le service d’itinéraire OpenStreetMap est indisponible.'}, status=503)
         if response.status_code != 200:
-            return Response({'detail': 'Mapbox n’a pas pu calculer cet itinéraire.',
+            return Response({'detail': 'OSRM n’a pas pu calculer cet itinéraire.',
                              'provider_status': response.status_code}, status=503)
         try:
             payload = response.json()
         except ValueError:
             return Response({'detail': 'Réponse cartographique invalide.'}, status=503)
         routes = payload.get('routes', [])
-        traffic_available = any(
-            any(level != 'unknown' for level in leg.get('annotation', {}).get('congestion', []))
-            for route in routes for leg in route.get('legs', [])
-        )
-        return Response({
-            'source': 'Mapbox Directions API',
+        result = {
+            'source': 'OSRM / OpenStreetMap',
             'generated_at': timezone.now(),
-            'traffic_available': traffic_available,
-            'traffic_status': 'available' if traffic_available else 'unknown',
+            'traffic_available': False,
+            'traffic_status': 'not_provided',
             'routes': routes,
-        })
+        }
+        cache.set(cache_key, result, 60 * 5)
+        return Response(result)
 
 
 class RoadReportListCreateView(APIView):

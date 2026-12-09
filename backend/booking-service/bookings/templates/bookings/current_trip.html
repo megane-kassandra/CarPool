@@ -1,0 +1,15 @@
+{% extends "shared/base.html" %}
+{% load static %}
+{% block title %}Suivi du trajet · CarPool{% endblock %}
+{% block head %}<link rel="stylesheet" href="{% static 'vendor/leaflet/leaflet.css' %}">{% endblock %}
+{% block content %}
+<main class="mx-auto max-w-[1440px] px-5 pb-16 pt-8 lg:px-10" id="current-trip-page" data-reservation-id="{{ reservation_id }}">
+  <header class="view-hero mb-7 animate-rise"><p class="text-sm font-extrabold uppercase tracking-[.15em] text-[#f2c354]">Sécurité du voyage</p><h1 class="mt-3 text-[clamp(36px,4vw,54px)] font-extrabold">Suivi du trajet</h1><p class="mt-3 text-lg text-white/85">La carte affiche la position transmise par le conducteur lorsqu’elle est disponible.</p></header>
+  <section class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+    <div class="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"><div class="relative"><div id="trip-map" class="h-[540px] w-full" data-route-map data-trip-id="" data-reservation-id="{{ reservation_id }}" aria-label="Carte OpenStreetMap du trajet"></div><p id="route-map-note" class="absolute bottom-4 left-4 z-[500] max-w-[90%] rounded-xl bg-white/95 px-4 py-3 text-sm shadow">Chargement des informations du trajet…</p></div><div class="border-t border-stone-100 px-6 py-4"><p id="tracking-status" class="text-sm text-[#68746e]" aria-live="polite"></p></div></div>
+    <aside class="space-y-5"><section class="rounded-2xl border border-[#efc4c4] bg-white p-6"><span class="mb-4 grid size-12 place-items-center rounded-full bg-[#fff0f0] text-2xl text-[#b8202a]" aria-hidden="true">!</span><h2 class="text-xl font-extrabold">Besoin d’aide ?</h2><p class="mt-2 text-base leading-7 text-[#68746e]">Envoyez une alerte SOS avec votre position actuelle au service de réservation.</p><button id="sos-button" class="mt-5 w-full rounded-xl bg-[#b8202a] px-5 py-4 text-lg font-extrabold text-white transition hover:bg-[#991b23]" type="button">Alerte SOS</button><p class="mt-3 text-sm leading-6 text-[#68746e]">En danger immédiat, contactez également les services d’urgence.</p></section><section class="rounded-2xl border border-stone-200 bg-white p-6"><h2 class="text-lg font-extrabold">Confidentialité GPS</h2><p class="mt-2 text-sm leading-6 text-[#68746e]">La position est disponible seulement pendant le partage autorisé et selon les droits des participants.</p></section></aside>
+  </section>
+</main>
+<div id="booking-feedback" class="fixed bottom-5 left-1/2 hidden -translate-x-1/2 rounded-xl bg-[#14211b] px-5 py-3 text-base text-white shadow-xl" role="status" aria-live="polite"></div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'vendor/leaflet/leaflet.js' %}"></script><script defer src="{% static 'js/trip-map.js' %}"></script><script defer src="{% static 'js/booking-ui.js' %}"></script>{% endblock %}

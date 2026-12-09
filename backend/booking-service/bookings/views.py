@@ -13,6 +13,7 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from shared.event_bus import publish_event
 
 from . import trip_client
 from . import user_client
@@ -119,6 +120,11 @@ class ReservationListCreateView(APIView):
                'EXPRESS_REQUESTED' if is_express else 'BOOKING_REQUESTED',
                'Vous avez reçu une demande express.' if is_express
                else 'Vous avez reçu une nouvelle demande de réservation.')
+        publish_event('booking.created', 'booking-service', {
+            'reservation_id': str(reservation.id), 'trip_id': str(reservation.trip_id),
+            'passenger_id': str(reservation.passenger_id), 'driver_id': str(reservation.driver_id),
+            'status': reservation.status,
+        })
 
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_201_CREATED)
 
@@ -236,6 +242,11 @@ class ReservationPayView(APIView):
         reservation.refresh_from_db()
         notify(reservation.driver_id, reservation, 'BOOKING_CONFIRMED',
                'Une réservation a été confirmée pour votre trajet.')
+        publish_event('booking.confirmed', 'booking-service', {
+            'reservation_id': str(reservation.id), 'trip_id': str(reservation.trip_id),
+            'passenger_id': str(reservation.passenger_id), 'driver_id': str(reservation.driver_id),
+            'status': reservation.status,
+        })
         return Response({**ReservationSerializer(reservation).data,
                          'departure_code': departure_code})
 
@@ -291,6 +302,11 @@ class ReservationCancelView(APIView):
         reservation.refresh_from_db()
         notify(reservation.driver_id, reservation, 'BOOKING_CANCELLED',
                'Une réservation de votre trajet a été annulée.')
+        publish_event('booking.cancelled', 'booking-service', {
+            'reservation_id': str(reservation.id), 'trip_id': str(reservation.trip_id),
+            'passenger_id': str(reservation.passenger_id), 'driver_id': str(reservation.driver_id),
+            'status': reservation.status,
+        })
         return Response(ReservationSerializer(reservation).data)
 
 

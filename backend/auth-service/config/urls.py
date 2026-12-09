@@ -17,9 +17,12 @@ Including another URLconf
 
 from django.contrib import admin
 from django.urls import path, include
+from accounts.pages import home, register
 
 
 urlpatterns = [
+    path('', home, name='home'),
+    path('register/', register, name='register-page'),
 
     path("admin/", admin.site.urls),
 

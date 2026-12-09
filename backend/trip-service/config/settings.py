@@ -12,6 +12,11 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 # Racine du projet CarPool (là où se trouve .env)
 PROJECT_ROOT = BASE_DIR.parent.parent
+# Les modules partagés vivent dans backend/shared et doivent être importables
+# quel que soit le dossier depuis lequel manage.py est lancé.
+BACKEND_ROOT = PROJECT_ROOT / 'backend'
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
 
 load_dotenv(PROJECT_ROOT / ".env")
 
@@ -31,7 +36,7 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
 CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS",
-    "http://localhost:3000,http://127.0.0.1:3000",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001,http://localhost:8002,http://127.0.0.1:8002,http://localhost:8003,http://127.0.0.1:8003,http://localhost:8004,http://127.0.0.1:8004",
 )
 
 
@@ -66,13 +71,14 @@ ROOT_URLCONF = 'config.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [PROJECT_ROOT / 'backend' / 'shared' / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'shared.context_processors.service_urls',
             ],
         },
     },
@@ -124,7 +130,8 @@ USE_I18N = True
 USE_TZ = True
 
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATICFILES_DIRS = [PROJECT_ROOT / 'backend' / 'shared' / 'static']
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
@@ -137,7 +144,12 @@ REST_FRAMEWORK = {
 
 INTERNAL_API_KEY = os.environ['INTERNAL_API_KEY']
 BOOKING_SERVICE_URL = os.getenv('BOOKING_SERVICE_URL', 'http://127.0.0.1:8002')
-MAPBOX_ACCESS_TOKEN = os.getenv('MAPBOX_ACCESS_TOKEN', '')
+OSM_NOMINATIM_URL = os.getenv('OSM_NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search')
+OSM_NOMINATIM_USER_AGENT = os.getenv(
+    'OSM_NOMINATIM_USER_AGENT',
+    'CarPool/0.1 (+https://github.com/megane-kassandra/CarPool)',
+)
+OSRM_ROUTING_URL = os.getenv('OSRM_ROUTING_URL', 'https://router.project-osrm.org')
 USER_SERVICE_URL = os.getenv('USER_SERVICE_URL', 'http://127.0.0.1:8004')
 EXPRESS_PICKUP_RADIUS_METERS = int(os.getenv('EXPRESS_PICKUP_RADIUS_METERS', '10000'))
 

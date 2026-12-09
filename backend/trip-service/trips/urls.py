@@ -1,11 +1,18 @@
 from django.urls import path
 
 from . import views
+from .pages import company_dashboard, publish_trip, search_results, trip_detail
 
 urlpatterns = [
+    path('search/', search_results, name='search-results-page'),
+    path('trip-detail/', trip_detail, name='trip-detail-page'),
+    path('trips/<uuid:trip_id>/', trip_detail, name='trip-detail-page-id'),
+    path('publish/', publish_trip, name='publish-page'),
+    path('company/', company_dashboard, name='company-dashboard-page'),
     path('api/v1/locations/', views.LocalityListView.as_view(), name='locality-list'),
     path('api/v1/vehicles/', views.VehicleListCreateView.as_view(), name='vehicle-list-create'),
     path('api/v1/company-drivers/', views.CompanyDriverListCreateView.as_view(), name='company-driver-list-create'),
+    path('api/v1/geocode/', views.PlaceSearchView.as_view(), name='place-search'),
     path('api/v1/directions/', views.DirectionsView.as_view(), name='directions'),
     path('api/v1/road-reports/', views.RoadReportListCreateView.as_view(), name='road-report-list-create'),
     path('api/v1/trips/', views.TripListCreateView.as_view(), name='trip-list'),

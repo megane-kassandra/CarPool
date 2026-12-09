@@ -1,5 +1,6 @@
 import requests
 from django.conf import settings
+from shared.platform_client import PlatformUnavailable, service_url
 
 
 TIMEOUT = 5
@@ -12,11 +13,11 @@ class UserServiceUnavailable(Exception):
 def _get(path):
     try:
         response = requests.get(
-            f'{settings.USER_SERVICE_URL}{path}',
+            f'{service_url("profile", settings.USER_SERVICE_URL)}{path}',
             headers={'X-Internal-Key': settings.INTERNAL_API_KEY},
             timeout=TIMEOUT,
         )
-    except requests.RequestException as exc:
+    except (requests.RequestException, PlatformUnavailable) as exc:
         raise UserServiceUnavailable() from exc
     if response.status_code == 404:
         return None
@@ -37,11 +38,11 @@ def get_photo(user_id):
 def record_rating(user_id, review_id, rating):
     try:
         response = requests.post(
-            f'{settings.USER_SERVICE_URL}/internal/users/{user_id}/ratings/',
+            f'{service_url("profile", settings.USER_SERVICE_URL)}/internal/users/{user_id}/ratings/',
             json={'review_id': str(review_id), 'rating': rating},
             headers={'X-Internal-Key': settings.INTERNAL_API_KEY}, timeout=TIMEOUT,
         )
-    except requests.RequestException as exc:
+    except (requests.RequestException, PlatformUnavailable) as exc:
         raise UserServiceUnavailable() from exc
     if response.status_code not in (200, 201):
         raise UserServiceUnavailable()

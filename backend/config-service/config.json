@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "gateway": {
+    "public_url": "http://127.0.0.1:8080",
+    "homepage": "/trips/",
+    "prefixes": {
+      "auth": "auth",
+      "trip": "trips",
+      "booking": "bookings",
+      "messaging": "messaging",
+      "profile": "profiles"
+    },
+    "routes": {
+      "auth": "auth",
+      "trips": "trip",
+      "bookings": "booking",
+      "messaging": "messaging",
+      "profiles": "profile"
+    }
+  },
+  "event_bus": {
+    "exchange": "carpool.events",
+    "exchange_type": "topic",
+    "messaging_queue": "carpool.messaging-events",
+    "messaging_bindings": ["trip.*", "booking.*"]
+  }
+}

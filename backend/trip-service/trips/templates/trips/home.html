@@ -1,0 +1,44 @@
+{% extends "shared/base.html" %}
+{% load static %}
+{% block title %}Rechercher un trajet · CarPool{% endblock %}
+{% block content %}
+<main class="mx-auto max-w-[1440px] px-5 pb-16 pt-7 lg:px-10">
+  <section class="hero-panel relative isolate overflow-hidden rounded-[30px] bg-[#14211b] text-white">
+    <img class="hero-photo absolute inset-0 -z-20 h-full w-full object-cover" src="https://images.unsplash.com/photo-1696963608883-a7bf6eb66ff4?auto=format&fit=crop&w=1800&q=82" alt="Voiture sur une route bordée de forêt" fetchpriority="high">
+    <div class="absolute inset-0 -z-10 bg-gradient-to-r from-[#10241a]/95 via-[#10241a]/75 to-[#10241a]/20"></div>
+    <div class="grid min-h-[420px] items-end gap-8 p-7 pb-12 sm:p-10 lg:min-h-[495px] lg:grid-cols-[1fr_340px] lg:items-center lg:p-14">
+      <div class="max-w-[760px] animate-rise">
+        <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-sm font-semibold backdrop-blur"><span class="size-2 rounded-full bg-[#f2b83d] animate-pulse"></span> Covoiturage au Cameroun · simple et sûr</div>
+        <h1 class="max-w-[760px] text-[clamp(42px,6vw,76px)] font-extrabold leading-[.99] tracking-[-2px]">La route est plus belle <span class="text-[#f2c354]">ensemble.</span></h1>
+        <p class="mt-6 max-w-[610px] text-lg leading-8 text-white/85 sm:text-xl">Trouvez une place auprès d’un conducteur vérifié ou d’une compagnie. Voyagez sereinement, de Yaoundé à Douala et partout autour.</p>
+        <div class="mt-8 flex flex-wrap items-center gap-4"><a href="#recherche-trajet" class="rounded-xl bg-[#f2b83d] px-6 py-4 text-base font-extrabold text-[#19231d] shadow-lg transition hover:-translate-y-1 hover:bg-[#ffd064]">Trouver mon trajet <span aria-hidden="true">→</span></a><span class="text-sm text-white/80">✓ Profils vérifiés&nbsp;&nbsp; ✓ Suivi du trajet</span></div>
+      </div>
+        <aside class="hidden rounded-2xl border border-white/20 bg-[#14211b]/60 p-6 backdrop-blur-md lg:block animate-float"><p class="text-sm font-bold uppercase tracking-wider text-[#f2c354]">Des trajets faits pour vous</p><p class="mt-3 text-2xl font-extrabold leading-snug">Votre prochaine destination commence ici.</p><p class="mt-3 text-base leading-7 text-white/75">Renseignez votre itinéraire pour découvrir les offres disponibles.</p></aside>
+    </div>
+    <a class="absolute bottom-3 right-5 text-[10px] text-white/65 underline decoration-white/30" href="https://unsplash.com/photos/a-car-driving-down-a-road-next-to-a-lush-green-forest-PuqsfJLDews" target="_blank" rel="noreferrer">Photo Unsplash</a>
+  </section>
+
+  <form id="recherche-trajet" action="{{ service_urls.trip }}/search/" class="search-card relative z-10 mx-auto -mt-8 max-w-[1180px] rounded-[22px] border border-stone-200 bg-white p-6 shadow-[0_22px_60px_rgba(18,36,27,.15)] sm:p-8 lg:-mt-12">
+    <div class="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p class="text-xs font-extrabold uppercase tracking-[.15em] text-[#0c704f]">À vous la route</p><h2 class="mt-1 text-2xl font-extrabold sm:text-[28px]">Où souhaitez-vous aller ?</h2></div><p class="text-sm text-[#68746e]">Comparez les offres et choisissez votre place.</p></div>
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_.9fr_.7fr_auto] lg:items-end">
+      <label class="text-sm font-bold text-[#43504a]">Départ<input name="origin" class="form-control mt-2 h-[54px] text-base" placeholder="Ville de départ" required></label>
+      <label class="text-sm font-bold text-[#43504a]">Destination<input name="destination" class="form-control mt-2 h-[54px] text-base" placeholder="Où allez-vous ?" required></label>
+      <label class="text-sm font-bold text-[#43504a]">Date<input type="date" name="date" class="form-control mt-2 h-[54px] text-base"></label>
+      <label class="text-sm font-bold text-[#43504a]">Passagers<select name="seats" class="form-control mt-2 h-[54px] bg-white text-base"><option value="1">1 passager</option><option value="2">2 passagers</option><option value="3">3 passagers</option><option value="4">4 passagers</option></select></label>
+      <button class="h-[54px] rounded-xl bg-[#08734f] px-7 text-base font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-[#075f42]" type="submit">Rechercher</button>
+    </div>
+    <label class="mt-5 flex items-center gap-3 text-sm font-medium text-[#49564f]"><input type="checkbox" name="neighbors" checked class="size-5 accent-[#0c704f]">Inclure les communes voisines autour de mon départ et de mon arrivée</label>
+  </form>
+
+  <section class="mt-16 grid gap-5 md:grid-cols-3" aria-label="Les avantages CarPool">
+    <article class="feature-card"><span class="feature-icon" aria-hidden="true">✓</span><div><h2 class="text-xl font-extrabold">La confiance à chaque siège</h2><p class="mt-2 text-base leading-7 text-[#59655f]">CNI, permis et documents du véhicule vérifiés avant la réservation.</p></div></article>
+    <article class="feature-card"><span class="feature-icon" aria-hidden="true">↗</span><div><h2 class="text-xl font-extrabold">Un départ sans stress</h2><p class="mt-2 text-base leading-7 text-[#59655f]">Photo du conducteur après confirmation et code de départ unique au rendez-vous.</p></div></article>
+    <article class="feature-card"><span class="feature-icon" aria-hidden="true">⌖</span><div><h2 class="text-xl font-extrabold">Le trajet, en direct</h2><p class="mt-2 text-base leading-7 text-[#59655f]">Suivez le parcours avec les personnes autorisées et contactez l’assistance en cas de besoin.</p></div></article>
+  </section>
+
+  <section class="mt-16 grid items-center gap-8 overflow-hidden rounded-[26px] bg-[#14211b] text-white lg:grid-cols-[1.1fr_.9fr]">
+    <div class="p-8 sm:p-12"><p class="text-sm font-extrabold uppercase tracking-[.16em] text-[#f2c354]">Conducteurs & compagnies</p><h2 class="mt-3 text-3xl font-extrabold leading-tight sm:text-4xl">Chaque siège libre peut devenir une belle rencontre.</h2><p class="mt-4 max-w-xl text-lg leading-8 text-white/75">Publiez vos trajets, accueillez des passagers vérifiés et gardez toutes les informations du voyage au même endroit.</p><div class="mt-7 flex flex-wrap gap-3"><a href="{{ service_urls.trip }}/publish/" class="rounded-xl bg-[#f2b83d] px-5 py-3.5 text-base font-extrabold text-[#19231d] transition hover:-translate-y-1">Publier un trajet</a><a href="{{ service_urls.trip }}/company/" class="rounded-xl border border-white/30 px-5 py-3.5 text-base font-bold transition hover:bg-white/10">Espace compagnie</a></div></div>
+    <div class="relative hidden h-full min-h-[330px] lg:block"><img src="https://images.unsplash.com/photo-1613463918637-3574cd5d34c0?auto=format&fit=crop&w=1200&q=82" alt="Minibus sur une route en Afrique de l’Ouest" class="absolute inset-0 size-full object-cover" loading="lazy"><div class="absolute inset-0 bg-gradient-to-r from-[#14211b] via-[#14211b]/15 to-transparent"></div><a class="absolute bottom-3 right-4 text-[10px] text-white/75 underline" href="https://unsplash.com/photos/white-van-on-road-during-daytime-6SlIB057YQs" target="_blank" rel="noreferrer">Photo Unsplash</a></div>
+  </section>
+</main>
+{% endblock %}

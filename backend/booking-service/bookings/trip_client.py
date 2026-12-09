@@ -1,5 +1,6 @@
 import requests
 from django.conf import settings
+from shared.platform_client import PlatformUnavailable, service_url
 
 TIMEOUT = 5  # secondes : on n'attend pas indéfiniment un service qui ne répond pas
 
@@ -17,7 +18,7 @@ class TripServiceUnavailable(Exception):
 
 
 def _url(path):
-    return f'{settings.TRIP_SERVICE_URL}{path}'
+    return f'{service_url("trip", settings.TRIP_SERVICE_URL)}{path}'
 
 
 def _headers():
@@ -28,7 +29,7 @@ def get_trip(trip_id):
     """Infos publiques d'un trajet (conducteur, statut...)."""
     try:
         r = requests.get(_url(f'/api/v1/trips/{trip_id}/'), timeout=TIMEOUT)
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise TripServiceUnavailable()
     if r.status_code == 404:
         raise TripNotFound()
@@ -42,7 +43,7 @@ def reserve_seats(trip_id, seats, express=False):
     try:
         r = requests.post(_url(f'/internal/trips/{trip_id}/reserve/'),
                           json={'seats': seats, 'express': express}, headers=_headers(), timeout=TIMEOUT)
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise TripServiceUnavailable()
     if r.status_code == 200:
         return r.json()
@@ -58,7 +59,7 @@ def release_seats(trip_id, seats):
     try:
         r = requests.post(_url(f'/internal/trips/{trip_id}/release/'),
                           json={'seats': seats}, headers=_headers(), timeout=TIMEOUT)
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise TripServiceUnavailable()
     if r.status_code != 200:
         raise TripServiceUnavailable()
@@ -72,7 +73,7 @@ def get_assigned_driver_card(trip_id, photo=False):
             _url(f'/internal/trips/{trip_id}/assigned-driver-card/'),
             params=params, headers=_headers(), timeout=TIMEOUT,
         )
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise TripServiceUnavailable()
     if r.status_code == 404:
         raise TripNotFound()
@@ -88,7 +89,7 @@ def express_pickup_compatible(trip_id, latitude, longitude):
             json={'latitude': str(latitude), 'longitude': str(longitude)},
             headers=_headers(), timeout=TIMEOUT,
         )
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise TripServiceUnavailable()
     if r.status_code == 200:
         return True

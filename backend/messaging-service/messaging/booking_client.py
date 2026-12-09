@@ -1,5 +1,6 @@
 import requests
 from django.conf import settings
+from shared.platform_client import PlatformUnavailable, service_url
 
 TIMEOUT = 5
 
@@ -16,9 +17,9 @@ def get_reservation(reservation_id):
     """Demande au Booking Service qui participe à cette réservation."""
     try:
         r = requests.get(
-            f'{settings.BOOKING_SERVICE_URL}/internal/reservations/{reservation_id}/',
+            f'{service_url("booking", settings.BOOKING_SERVICE_URL)}/internal/reservations/{reservation_id}/',
             headers={'X-Internal-Key': settings.INTERNAL_API_KEY}, timeout=TIMEOUT)
-    except requests.RequestException:
+    except (requests.RequestException, PlatformUnavailable):
         raise BookingServiceUnavailable()
     if r.status_code == 404:
         raise ReservationNotFound()
