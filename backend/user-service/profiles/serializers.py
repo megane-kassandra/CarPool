@@ -8,13 +8,14 @@ class MyProfileSerializer(serializers.ModelSerializer):
     display_name = serializers.CharField(read_only=True)
     rating_average = serializers.FloatField(read_only=True)
     has_photo = serializers.SerializerMethodField()
+    has_identity_document = serializers.SerializerMethodField()
 
     class Meta:
         model = Profile
         fields = [
             'user_id', 'account_type', 'first_name', 'last_name', 'city', 'bio',
             'display_name', 'rating_average', 'rating_count',
-            'verification_status', 'face_login_enabled', 'has_photo',
+            'verification_status', 'face_login_enabled', 'has_photo', 'has_identity_document',
         ]
         read_only_fields = [
             'user_id', 'account_type', 'rating_count',
@@ -23,6 +24,9 @@ class MyProfileSerializer(serializers.ModelSerializer):
 
     def get_has_photo(self, obj):
         return bool(obj.photo)
+
+    def get_has_identity_document(self, obj):
+        return bool(obj.identity_document)
 
 
 class PublicProfileSerializer(serializers.ModelSerializer):
@@ -35,29 +39,28 @@ class PublicProfileSerializer(serializers.ModelSerializer):
         fields = ['user_id', 'display_name', 'city', 'bio', 'rating_average', 'rating_count']
         
         
-ALLOWED_IMAGE_TYPES = ('image/jpeg', 'image/png')
-MAX_IMAGE_SIZE = 5 * 1024 * 1024  # 5 Mo
+ALLOWED_IMAGE_TYPES = ('image/jpeg', 'image/png', 'image/webp')
+MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 Mo
 
 
 def _check_image(f):
     if f.size > MAX_IMAGE_SIZE:
-        raise serializers.ValidationError('Image trop lourde (5 Mo maximum).')
+        raise serializers.ValidationError('Image trop lourde (10 Mo maximum).')
     if f.content_type not in ALLOWED_IMAGE_TYPES:
-        raise serializers.ValidationError('Format accepté : JPEG ou PNG.')
+        raise serializers.ValidationError('Formats acceptés : JPEG, PNG ou WebP.')
     return f
 
 
 class PhotoUploadSerializer(serializers.Serializer):
-    """La photo de profil + l'image du document (CNI, ou permis pour un conducteur)."""
+    """Selfie et CNI recto nécessaires à la comparaison faciale."""
     photo = serializers.FileField()
-    document = serializers.FileField()
+    document = serializers.FileField(allow_empty_file=False)
 
     def validate_photo(self, f):
         return _check_image(f)
 
     def validate_document(self, f):
         return _check_image(f)
-    
 
 class FaceLoginSerializer(serializers.Serializer):
     enabled = serializers.BooleanField()
@@ -80,4 +83,4 @@ class InternalCardSerializer(PublicProfileSerializer):
         fields = PublicProfileSerializer.Meta.fields + ['has_photo', 'is_verified']
 
     def get_has_photo(self, obj):
-        return bool(obj.photo) and obj.is_verified
+        return bool(obj.photo)

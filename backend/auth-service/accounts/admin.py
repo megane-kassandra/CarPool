@@ -9,6 +9,7 @@ class AuthUserAdmin(admin.ModelAdmin):
         "id",
         "phone_number",
         "account_type",
+        "individual_role",
         "phone_verified",
         "is_active",
         "is_staff",
@@ -17,6 +18,7 @@ class AuthUserAdmin(admin.ModelAdmin):
 
     list_filter = (
         "account_type",
+        "individual_role",
         "phone_verified",
         "is_active",
         "is_staff",

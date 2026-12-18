@@ -63,7 +63,11 @@ class ProfileTests(APITestCase):
         }, format='json')
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(r.data['display_name'], 'Awa Ngono')
-        self.assertEqual(Profile.objects.get(user_id=self.me).city, 'Yaoundé')
+        profile = Profile.objects.get(user_id=self.me)
+        self.assertEqual(profile.city, 'Yaoundé')
+        self.assertEqual(profile.first_name, 'Awa')
+        self.assertEqual(profile.last_name, 'Ngono')
+        self.assertEqual(profile.bio, 'Je voyage souvent.')
 
     def test_cannot_set_protected_fields(self):
         """Personne ne peut se déclarer vérifié, se donner une note ou changer d'identifiant."""
@@ -149,6 +153,7 @@ class PhotoTests(APITestCase):
         self.assertEqual(r.data, {'verification_status': 'VERIFIED'})
         self.assertTrue(self.profile().is_verified)
         self.assertIsNotNone(self.profile().verified_at)
+        self.assertEqual(bytes(self.profile().identity_document), b'FACE:alice')
 
     def test_response_never_contains_score(self):
         r = self.upload()
@@ -163,6 +168,13 @@ class PhotoTests(APITestCase):
         self.assertEqual(r['Content-Type'], 'image/jpeg')
         self.assertIn('no-store', r['Cache-Control'])
 
+    def test_owner_can_read_own_identity_document(self):
+        self.upload()
+        r = self.client.get('/api/v1/users/me/identity-document/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.content, b'FACE:alice')
+        self.assertIn('no-store', r['Cache-Control'])
+
     def test_no_photo_is_404(self):
         self.assertEqual(self.client.get(self.URL).status_code, 404)
 
@@ -170,37 +182,34 @@ class PhotoTests(APITestCase):
         self.client.credentials()
         self.assertEqual(self.client.get(self.URL).status_code, 401)
 
-    def test_photo_with_two_faces_refused(self):
+    def test_photo_with_multiple_faces_fails_required_comparison(self):
         r = self.upload(photo=b'FACE:alice+bob')
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.data['code'], 'multiple_faces')
+        self.assertEqual(r.status_code, 422)
         self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_blurry_photo_refused(self):
+    def test_photo_mismatch_fails_required_comparison(self):
         r = self.upload(photo=b'FACE:flou')
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.data['code'], 'too_blurry')
+        self.assertEqual(r.status_code, 422)
+        self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_photo_without_face_refused(self):
+    def test_photo_without_face_fails_required_comparison(self):
         r = self.upload(photo=b'un paysage')
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.data['code'], 'no_face')
+        self.assertEqual(r.status_code, 422)
+        self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_document_without_face_refused(self):
+    def test_document_without_face_fails_required_comparison(self):
         r = self.upload(document=b'un papier vide')
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.data['code'], 'document_unreadable')
+        self.assertEqual(r.status_code, 422)
+        self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_other_person_document_refused(self):
+    def test_other_person_document_must_not_be_saved(self):
         r = self.upload(photo=b'FACE:alice', document=b'FACE:bob')
         self.assertEqual(r.status_code, 422)
-        self.assertEqual(r.data['code'], 'document_mismatch')
-        p = self.profile()
-        self.assertEqual(p.verification_status, 'REJECTED')
-        self.assertFalse(p.photo)
+        self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_missing_document_refused(self):
-        self.assertEqual(self.upload(document=None).status_code, 400)
+    def test_missing_document_is_required(self):
+        r = self.upload(document=None)
+        self.assertEqual(r.status_code, 400)
 
     def test_missing_photo_refused(self):
         self.assertEqual(self.upload(photo=None).status_code, 400)
@@ -212,9 +221,9 @@ class PhotoTests(APITestCase):
         }, format='multipart')
         self.assertEqual(r.status_code, 400)
 
-    def test_too_heavy_image_refused(self):
+    def test_image_over_ten_megabytes_refused(self):
         r = self.client.put(self.URL, {
-            'photo': img(b'FACE:alice' + b'0' * (5 * 1024 * 1024)),
+            'photo': img(b'FACE:alice' + b'0' * (11 * 1024 * 1024)),
             'document': img(b'FACE:alice'),
         }, format='multipart')
         self.assertEqual(r.status_code, 400)
@@ -225,35 +234,35 @@ class PhotoTests(APITestCase):
         r = self.upload(photo=b'FACE:alice', document=b'FACE:alice')
         self.assertEqual(r.status_code, 200)
 
-    def test_replacement_by_another_face_keeps_old_photo(self):
-        """Quelqu'un qui remplace sa photo par le visage d'un autre : l'ancienne reste."""
+    def test_replacement_by_another_face_does_not_overwrite_verified_images(self):
         self.upload(photo=b'FACE:alice', document=b'FACE:alice')
         r = self.upload(photo=b'FACE:bob', document=b'FACE:alice')
         self.assertEqual(r.status_code, 422)
         p = self.profile()
         self.assertEqual(bytes(p.photo), b'FACE:alice')
+        self.assertEqual(bytes(p.identity_document), b'FACE:alice')
         self.assertEqual(p.verification_status, 'VERIFIED')
 
-    # --- cas douteux ---
-    def test_doubtful_match_goes_to_review(self):
+    def test_mismatch_is_compared_and_rejected(self):
         with patch('profiles.face_engine.FakeFaceEngine.compare',
-                   return_value=MatchResult(False, 70.0)):
+                   return_value=MatchResult(False, 70.0)) as compare:
             r = self.upload(photo=b'FACE:alice', document=b'FACE:alice')
-        self.assertEqual(r.status_code, 202, r.data)
-        self.assertEqual(self.profile().verification_status, 'REVIEW')
-        self.assertTrue(self.profile().photo)
+        compare.assert_called_once()
+        self.assertEqual(r.status_code, 422, r.data)
+        self.assertFalse(Profile.objects.filter(user_id=self.me).exists())
 
-    def test_doubtful_replacement_is_refused_and_keeps_old_photo(self):
+    def test_doubtful_replacement_keeps_previous_verified_pair(self):
         self.upload(photo=b'FACE:alice', document=b'FACE:alice')
         with patch('profiles.face_engine.FakeFaceEngine.compare',
                    return_value=MatchResult(False, 70.0)):
             r = self.upload(photo=b'FACE:bob', document=b'FACE:alice')
         self.assertEqual(r.status_code, 422)
         self.assertEqual(bytes(self.profile().photo), b'FACE:alice')
+        self.assertEqual(bytes(self.profile().identity_document), b'FACE:alice')
+        self.assertEqual(self.profile().verification_status, 'VERIFIED')
 
-    # --- moteur indisponible ---
-    def test_engine_down_returns_503(self):
-        with patch('profiles.face_engine.FakeFaceEngine.check_photo',
+    def test_engine_down_blocks_required_comparison(self):
+        with patch('profiles.face_engine.FakeFaceEngine.compare',
                    side_effect=FaceEngineError('réseau')):
             r = self.upload()
         self.assertEqual(r.status_code, 503)
@@ -261,7 +270,9 @@ class PhotoTests(APITestCase):
 
     def test_has_photo_flag_on_my_profile(self):
         self.upload()
-        self.assertTrue(self.client.get('/api/v1/users/me/').data['has_photo'])
+        profile = self.client.get('/api/v1/users/me/').data
+        self.assertTrue(profile['has_photo'])
+        self.assertTrue(profile['has_identity_document'])
         
         
 class FaceLoginSettingTests(APITestCase):
@@ -292,9 +303,9 @@ class FaceLoginSettingTests(APITestCase):
     def test_enable_without_photo_refused(self):
         self.assertEqual(self.enable().status_code, 409)
 
-    def test_enable_with_unverified_photo_refused(self):
+    def test_enable_with_unverified_photo_is_allowed_with_consent(self):
         Profile.objects.create(user_id=self.me, photo=b'FACE:alice', verification_status='REVIEW')
-        self.assertEqual(self.enable().status_code, 409)
+        self.assertEqual(self.enable().status_code, 200)
 
     def test_enable_records_consent(self):
         self.verified_profile()
@@ -370,9 +381,9 @@ class InternalFaceVerifyTests(APITestCase):
         Profile.objects.filter(user_id=self.user).update(face_login_enabled=False)
         self.assertEqual(self.verify().data, {'match': False, 'reason': 'not_enabled'})
 
-    def test_unverified_photo(self):
+    def test_unverified_photo_can_be_used_when_face_login_is_enabled(self):
         Profile.objects.filter(user_id=self.user).update(verification_status='REVIEW')
-        self.assertEqual(self.verify().data['reason'], 'not_enabled')
+        self.assertTrue(self.verify().data['match'])
 
     def test_unknown_user_looks_like_disabled(self):
         r = self.verify(url=f'/internal/users/{uuid.uuid4()}/face-verify/')
@@ -461,9 +472,9 @@ class InternalCardTests(APITestCase):
         for hidden in ('verification_status', 'face_login_enabled', 'account_type', 'photo'):
             self.assertNotIn(hidden, r.data)
 
-    def test_card_unverified_photo_is_not_announced(self):
+    def test_card_announces_photo_even_when_identity_is_unverified(self):
         Profile.objects.filter(user_id=self.user).update(verification_status='REVIEW')
-        self.assertFalse(self.card().data['has_photo'])
+        self.assertTrue(self.card().data['has_photo'])
 
     def test_card_unknown_user(self):
         self.assertEqual(self.card(user=uuid.uuid4()).status_code, 404)
@@ -483,9 +494,9 @@ class InternalCardTests(APITestCase):
         self.assertEqual(r['Content-Type'], 'image/png')
         self.assertIn('no-store', r['Cache-Control'])
 
-    def test_unverified_photo_is_not_served(self):
+    def test_unverified_photo_is_served_for_authorized_trip_participants(self):
         Profile.objects.filter(user_id=self.user).update(verification_status='REVIEW')
-        self.assertEqual(self.photo().status_code, 404)
+        self.assertEqual(self.photo().status_code, 200)
 
     def test_no_photo(self):
         other = uuid.uuid4()

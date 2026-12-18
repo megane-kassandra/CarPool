@@ -158,11 +158,8 @@ SIMPLE_JWT = {
     'USER_ID_CLAIM': 'user_id',
 }
 
-# Reconnaissance faciale ("fake" pour les tests/démo, "aws" pour Rekognition)
-FACE_ENGINE = os.environ.get("FACE_ENGINE", "fake")
-FACE_MATCH_THRESHOLD = float(os.environ.get("FACE_MATCH_THRESHOLD", "90"))
-AWS_REGION = os.environ.get("AWS_REGION", "eu-west-1")
-AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "")
-AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
-DOCUMENT_MATCH_THRESHOLD = float(os.environ.get("DOCUMENT_MATCH_THRESHOLD", "80"))
-DOCUMENT_REVIEW_THRESHOLD = float(os.environ.get("DOCUMENT_REVIEW_THRESHOLD", "65"))
+# OpenCV exécute la comparaison localement; les tests gardent leur moteur déterministe.
+FACE_ENGINE = "fake" if 'test' in sys.argv else os.environ.get("FACE_ENGINE", "local")
+FACE_MATCH_THRESHOLD = float(os.environ.get("FACE_MATCH_THRESHOLD", "0.363"))
+LOCAL_FACE_MIN_CONFIDENCE = float(os.environ.get("LOCAL_FACE_MIN_CONFIDENCE", "0.75"))
+DOCUMENT_MATCH_THRESHOLD = float(os.environ.get("DOCUMENT_MATCH_THRESHOLD", "0.363"))

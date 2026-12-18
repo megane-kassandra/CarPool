@@ -1,11 +1,12 @@
 import uuid
 from datetime import timedelta
+from unittest.mock import Mock, patch
 
 from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
-from .models import Locality, LocalityNeighbor, Trip
+from .models import Locality, LocalityNeighbor, Trip, TripLocation
 from django.test import override_settings
 
 
@@ -146,6 +147,54 @@ class TripTests(APITestCase):
         self.make_trip(driver_id=self.other)
         self.as_user(self.driver)
         self.assertEqual(len(self.client.get('/api/v1/trips/mine/').data), 1)
+
+    # --- suivi GPS en direct ---
+    def test_driver_can_enable_sharing_and_publish_live_location(self):
+        trip = self.make_trip(
+            departure_at=timezone.now() - timedelta(minutes=2),
+            status=Trip.Status.IN_PROGRESS,
+        )
+        self.as_user(self.driver)
+        sharing = self.client.post(
+            f'/api/v1/trips/{trip.id}/gps/sharing/', {'enabled': True}, format='json',
+        )
+        self.assertEqual(sharing.status_code, 200, sharing.data)
+        location = self.client.post(
+            f'/api/v1/trips/{trip.id}/gps/location/',
+            {'latitude': 3.848, 'longitude': 11.502, 'accuracy_m': 12}, format='json',
+        )
+        self.assertEqual(location.status_code, 200, location.data)
+        self.assertTrue(TripLocation.objects.filter(trip=trip).exists())
+        received = self.client.get(f'/api/v1/trips/{trip.id}/gps/location/')
+        self.assertEqual(received.status_code, 200, received.data)
+        self.assertEqual(str(received.data['latitude']), '3.848000')
+
+    def test_live_location_is_available_only_to_confirmed_passengers(self):
+        trip = self.make_trip(
+            departure_at=timezone.now() - timedelta(minutes=2),
+            status=Trip.Status.IN_PROGRESS, gps_sharing_enabled=True,
+        )
+        TripLocation.objects.create(trip=trip, latitude='3.848', longitude='11.502', accuracy_m=12)
+        self.as_user(self.other)
+        with patch('trips.booking_client.can_view_tracking', return_value=True):
+            allowed = self.client.get(f'/api/v1/trips/{trip.id}/gps/location/')
+        self.assertEqual(allowed.status_code, 200, allowed.data)
+        with patch('trips.booking_client.can_view_tracking', return_value=False):
+            denied = self.client.get(f'/api/v1/trips/{trip.id}/gps/location/')
+        self.assertEqual(denied.status_code, 404)
+
+    def test_reverse_geocode_returns_city_for_profile_gps(self):
+        response = Mock(status_code=200)
+        response.json.return_value = {'address': {'city': 'Yaoundé'}}
+        with patch('trips.views.requests.get', return_value=response) as lookup:
+            result = self.client.get('/api/v1/reverse-geocode/?lat=3.848&lon=11.502')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data['city'], 'Yaoundé')
+        self.assertEqual(lookup.call_args.kwargs['params']['format'], 'jsonv2')
+
+    def test_reverse_geocode_validates_coordinates(self):
+        result = self.client.get('/api/v1/reverse-geocode/?lat=120&lon=11')
+        self.assertEqual(result.status_code, 400)
         
         # --- places (appels internes) ---
     def test_internal_requires_key(self):

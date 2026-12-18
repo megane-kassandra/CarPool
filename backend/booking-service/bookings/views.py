@@ -49,17 +49,6 @@ class ReservationListCreateView(APIView):
         if not (request.auth or {}).get('phone_verified', False):
             return Response({'detail': 'Confirmez votre numéro de téléphone avant de réserver.'}, status=403)
 
-        try:
-            passenger_verified = user_client.is_verified(user_id)
-        except trip_client.TripNotFound:
-            return Response({'detail': 'Conducteur affecté indisponible.'}, status=404)
-        except trip_client.TripServiceUnavailable:
-            return Response({'detail': 'Service des trajets indisponible.'}, status=503)
-        except user_client.UserServiceUnavailable:
-            return Response({'detail': 'Service des profils indisponible.'}, status=503)
-        if not passenger_verified:
-            return Response({'detail': 'La vérification de votre identité est nécessaire pour réserver.'}, status=403)
-
         # 1. Vérifications avant de toucher aux places
         try:
             trip = trip_client.get_trip(trip_id)
@@ -146,6 +135,41 @@ class ReceivedReservationsView(APIView):
         return Response(ReservationSerializer(qs, many=True).data)
 
 
+class ReceivedReservationsWithPassengersView(APIView):
+    """Vue conducteur : ses réservations reçues avec la fiche des passagers confirmés."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        # Le filtre par conducteur garantit qu'un compte ne récupère jamais les
+        # réservations d'un autre conducteur, même en appelant l'API directement.
+        reservations = Reservation.objects.filter(driver_id=request.user.id).order_by('-created_at')
+        passenger_cards = {}
+        results = []
+        for reservation in reservations:
+            passenger = None
+            if reservation.status in (Reservation.Status.CONFIRMED, Reservation.Status.COMPLETED):
+                passenger_id = str(reservation.passenger_id)
+                if passenger_id not in passenger_cards:
+                    try:
+                        card = user_client.get_card(passenger_id)
+                        # Ne renvoyer que les champs nécessaires à la liste conducteur.
+                        passenger_cards[passenger_id] = ({
+                            'display_name': card.get('display_name'),
+                            'has_photo': bool(card.get('has_photo')),
+                        } if card else None)
+                    except user_client.UserServiceUnavailable:
+                        # Les réservations restent visibles même si le service
+                        # profil ne répond pas momentanément.
+                        passenger_cards[passenger_id] = None
+                passenger = passenger_cards[passenger_id]
+
+            row = ReservationSerializer(reservation).data
+            row['passenger'] = passenger
+            results.append(row)
+        return Response(results)
+
+
 class ReservationDetailView(APIView):
     """Visible par le passager et par le conducteur du trajet, et par personne d'autre."""
 
@@ -194,7 +218,7 @@ class ReservationParticipantView(APIView):
             if wants_photo:
                 image = user_client.get_photo(other_user_id)
                 if image is None:
-                    return Response({'detail': 'Photo vérifiée indisponible.'}, status=404)
+                    return Response({'detail': 'Aucune photo de profil disponible.'}, status=404)
                 response = HttpResponse(image.content, content_type=image.headers.get('Content-Type', 'application/octet-stream'))
                 response['Cache-Control'] = 'private, no-store'
                 return response
@@ -204,6 +228,162 @@ class ReservationParticipantView(APIView):
         if card is None:
             return Response({'detail': 'Profil introuvable.'}, status=404)
         return Response(card)
+
+
+def _visible_trip_for_reservation(reservation):
+    """Charge le trajet et vérifie la fenêtre de visibilité des participants."""
+    try:
+        trip = trip_client.get_trip(reservation.trip_id)
+    except trip_client.TripNotFound:
+        return None, Response({'detail': 'Trajet introuvable.'}, status=404)
+    except trip_client.TripServiceUnavailable:
+        return None, Response({'detail': 'Service des trajets indisponible.'}, status=503)
+    departure_at = parse_datetime(trip.get('departure_at', ''))
+    if departure_at is None or timezone.now() > departure_at + timedelta(hours=24):
+        return None, Response({'detail': 'La période de visibilité des participants est terminée.'}, status=410)
+    return trip, None
+
+
+def _confirmed_trip_reservations(reservation):
+    return Reservation.objects.filter(
+        trip_id=reservation.trip_id,
+        status__in=[Reservation.Status.CONFIRMED, Reservation.Status.COMPLETED],
+    ).order_by('created_at')
+
+
+class ReservationParticipantsView(APIView):
+    """Liste le conducteur et tous les passagers confirmés du trajet."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        reservation = Reservation.objects.filter(
+            pk=pk, status__in=[Reservation.Status.CONFIRMED, Reservation.Status.COMPLETED],
+        ).filter(Q(passenger_id=request.user.id) | Q(driver_id=request.user.id)).first()
+        if reservation is None:
+            return Response({'detail': 'Réservation confirmée introuvable.'}, status=404)
+
+        trip, error = _visible_trip_for_reservation(reservation)
+        if error:
+            return error
+
+        rows = list(_confirmed_trip_reservations(reservation))
+        caller_id = str(request.user.id)
+        participants = []
+        assigned_driver = None
+        company_trip = trip.get('publisher_account_type') == 'COMPANY'
+        if company_trip:
+            try:
+                assigned_driver = trip_client.get_assigned_driver_card(reservation.trip_id)
+            except trip_client.TripNotFound:
+                assigned_driver = None
+            except trip_client.TripServiceUnavailable:
+                return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+            if assigned_driver and str(assigned_driver.get('id')) != caller_id:
+                participants.append({
+                    'id': str(assigned_driver.get('id')),
+                    'display_name': assigned_driver.get('display_name') or 'Conducteur de la compagnie',
+                    'role': 'Conducteur',
+                    'has_photo': bool(assigned_driver.get('has_photo')),
+                    'city': '',
+                    'rating_average': None,
+                    'rating_count': 0,
+                    'company_driver': True,
+                })
+        else:
+            driver_id = str(reservation.driver_id)
+            if driver_id != caller_id:
+                try:
+                    card = user_client.get_card(driver_id)
+                except user_client.UserServiceUnavailable:
+                    return Response({'detail': 'Service des profils indisponible.'}, status=503)
+                participants.append({
+                    'id': driver_id,
+                    'display_name': (card or {}).get('display_name') or 'Conducteur',
+                    'role': 'Conducteur',
+                    'has_photo': bool((card or {}).get('has_photo')),
+                    'city': (card or {}).get('city') or '',
+                    'rating_average': (card or {}).get('rating_average'),
+                    'rating_count': (card or {}).get('rating_count', 0),
+                    'company_driver': False,
+                })
+
+        passenger_ids = []
+        for row in rows:
+            passenger_id = str(row.passenger_id)
+            if passenger_id != caller_id and passenger_id not in passenger_ids:
+                passenger_ids.append(passenger_id)
+        for passenger_id in passenger_ids:
+            try:
+                card = user_client.get_card(passenger_id)
+            except user_client.UserServiceUnavailable:
+                return Response({'detail': 'Service des profils indisponible.'}, status=503)
+            participants.append({
+                'id': passenger_id,
+                'display_name': (card or {}).get('display_name') or 'Passager',
+                'role': 'Passager',
+                'has_photo': bool((card or {}).get('has_photo')),
+                'city': (card or {}).get('city') or '',
+                'rating_average': (card or {}).get('rating_average'),
+                'rating_count': (card or {}).get('rating_count', 0),
+                'company_driver': False,
+            })
+        return Response({'participants': participants})
+
+
+class ReservationParticipantPhotoView(APIView):
+    """Sert une photo uniquement aux personnes partageant une réservation du trajet."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, user_id):
+        reservation = Reservation.objects.filter(
+            pk=pk, status__in=[Reservation.Status.CONFIRMED, Reservation.Status.COMPLETED],
+        ).filter(Q(passenger_id=request.user.id) | Q(driver_id=request.user.id)).first()
+        if reservation is None:
+            return Response({'detail': 'Réservation confirmée introuvable.'}, status=404)
+
+        trip, error = _visible_trip_for_reservation(reservation)
+        if error:
+            return error
+
+        rows = _confirmed_trip_reservations(reservation)
+        viewer_id = str(request.user.id)
+        target_id = str(user_id)
+        allowed_viewers = {str(reservation.driver_id)}
+        allowed_viewers.update(str(row.passenger_id) for row in rows)
+        allowed_targets = set(allowed_viewers)
+        company_trip = trip.get('publisher_account_type') == 'COMPANY'
+        assigned_driver = None
+        if company_trip:
+            try:
+                assigned_driver = trip_client.get_assigned_driver_card(reservation.trip_id)
+            except trip_client.TripNotFound:
+                assigned_driver = None
+            except trip_client.TripServiceUnavailable:
+                return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+            allowed_targets.discard(str(reservation.driver_id))
+            if assigned_driver:
+                allowed_targets.add(str(assigned_driver.get('id')))
+
+        if viewer_id not in allowed_viewers or target_id not in allowed_targets or target_id == viewer_id:
+            return Response({'detail': 'Photo indisponible pour cette réservation.'}, status=404)
+
+        try:
+            if company_trip and assigned_driver and target_id == str(assigned_driver.get('id')):
+                image = trip_client.get_assigned_driver_card(reservation.trip_id, photo=True)
+            else:
+                image = user_client.get_photo(user_id)
+        except trip_client.TripNotFound:
+            return Response({'detail': 'Photo indisponible.'}, status=404)
+        except trip_client.TripServiceUnavailable:
+            return Response({'detail': 'Service des trajets indisponible.'}, status=503)
+        except user_client.UserServiceUnavailable:
+            return Response({'detail': 'Service des profils indisponible.'}, status=503)
+
+        if image is None or image.status_code == 404:
+            return Response({'detail': 'Aucune photo de profil disponible.'}, status=404)
+        response = HttpResponse(image.content, content_type=image.headers.get('Content-Type', 'application/octet-stream'))
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
 
 class ReservationPayView(APIView):
@@ -232,6 +412,7 @@ class ReservationPayView(APIView):
             pk=pk, status=Reservation.Status.PENDING_PAYMENT, expires_at__gt=now,
         ).update(
             status=Reservation.Status.CONFIRMED,
+            departure_code=departure_code,
             departure_code_digest=Reservation.digest_departure_code(departure_code),
             departure_code_used_at=None,
             updated_at=now,
@@ -249,6 +430,25 @@ class ReservationPayView(APIView):
         })
         return Response({**ReservationSerializer(reservation).data,
                          'departure_code': departure_code})
+
+
+class DepartureCodeView(APIView):
+    """Le passager peut retrouver son code tant que le chauffeur ne l'a pas validé."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        reservation = Reservation.objects.filter(
+            pk=pk,
+            passenger_id=request.user.id,
+            status=Reservation.Status.CONFIRMED,
+            departure_code_used_at__isnull=True,
+        ).first()
+        if reservation is None or not reservation.departure_code:
+            return Response({'detail': 'Le code de départ n’est plus disponible.'}, status=404)
+        response = Response({'departure_code': reservation.departure_code})
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
 
 class DepartureCodeVerifyView(APIView):
@@ -278,7 +478,7 @@ class DepartureCodeVerifyView(APIView):
             pk=pk, status=Reservation.Status.CONFIRMED,
             departure_code_used_at__isnull=True,
             departure_code_digest=digest,
-        ).update(departure_code_used_at=now, updated_at=now)
+        ).update(departure_code_used_at=now, departure_code='', updated_at=now)
         if not updated:
             return Response({'detail': 'Code déjà utilisé.'}, status=409)
         return Response({'detail': 'Code validé.', 'verified_at': now})

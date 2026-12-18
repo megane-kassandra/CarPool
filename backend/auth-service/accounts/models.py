@@ -54,6 +54,10 @@ class AuthUser(AbstractBaseUser, PermissionsMixin):
         INDIVIDUAL = "INDIVIDUAL", "Compte individuel"
         COMPANY = "COMPANY", "Compte compagnie"
 
+    class IndividualRole(models.TextChoices):
+        PASSENGER = "PASSENGER", "Passager"
+        DRIVER = "DRIVER", "Conducteur"
+
     id = models.UUIDField(
         primary_key=True,
         default=uuid.uuid4,
@@ -69,6 +73,13 @@ class AuthUser(AbstractBaseUser, PermissionsMixin):
         max_length=12,
         choices=AccountType.choices,
         default=AccountType.INDIVIDUAL
+    )
+
+    individual_role = models.CharField(
+        max_length=10,
+        choices=IndividualRole.choices,
+        null=True,
+        blank=True,
     )
 
     phone_verified = models.BooleanField(default=False)

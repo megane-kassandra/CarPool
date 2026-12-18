@@ -13,10 +13,10 @@ from django.http import HttpResponse
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticatedOrReadOnly,IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.views import APIView
 from shared.event_bus import publish_event
-from django.db.models import F
+from django.db.models import F, Q
 from django.db.models.functions import Least
 
 
@@ -91,28 +91,24 @@ class TripListCreateView(APIView):
     permission_classes = [IsAuthenticatedOrReadOnly]
 
     def post(self, request):
-        serializer = TripCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         account_type = (request.auth or {}).get('account_type', 'INDIVIDUAL')
+        individual_role = (request.auth or {}).get('individual_role')
+        can_publish = account_type == 'COMPANY' or (
+            account_type == 'INDIVIDUAL' and individual_role == 'DRIVER'
+        )
+        if not can_publish:
+            return Response({'detail': 'Seuls les conducteurs particuliers et les compagnies peuvent publier un trajet.'}, status=403)
         if not (request.auth or {}).get('phone_verified', False):
             return Response({'detail': 'Confirmez votre numéro de téléphone avant de publier.'}, status=403)
-        if account_type != 'COMPANY':
-            from . import user_client
-            try:
-                verified = user_client.is_verified(request.user.id)
-            except user_client.UserServiceUnavailable:
-                return Response({'detail': 'Service des profils indisponible.'}, status=503)
-            if not verified:
-                return Response({'detail': 'La vérification du permis est nécessaire pour publier un trajet.'}, status=403)
+        serializer = TripCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         vehicle_id = serializer.validated_data.get('vehicle_id')
         vehicle = Vehicle.objects.filter(
-            pk=vehicle_id, owner_id=request.user.id, status=Vehicle.Status.VERIFIED,
+            pk=vehicle_id, owner_id=request.user.id,
         ).first()
         if vehicle is None:
-            return Response({'vehicle_id': 'Un véhicule vérifié vous appartenant est obligatoire.'}, status=409)
-        if vehicle.insurance_expires_at < serializer.validated_data['departure_at'].date():
-            return Response({'vehicle_id': 'L’assurance du véhicule ne couvrira pas la date du trajet.'}, status=409)
-        if vehicle.capacity < serializer.validated_data['seats_total']:
+            return Response({'vehicle_id': 'Enregistrez un véhicule qui vous appartient avant de publier.'}, status=409)
+        if vehicle.capacity <= serializer.validated_data['seats_total']:
             return Response({'seats_total': 'La capacité du véhicule est insuffisante.'}, status=400)
         trip = serializer.save(
             driver_id=request.user.id,
@@ -126,28 +122,97 @@ class TripListCreateView(APIView):
         return Response(TripSerializer(trip).data, status=status.HTTP_201_CREATED)
 
 
-class VehicleListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
-    parser_classes = [MultiPartParser]
+class TripLocationSuggestionsView(APIView):
+    """Suggestions de départ/arrivée tirées des trajets réellement publiés."""
+    permission_classes = []
 
     def get(self, request):
+        query = request.query_params.get('q', '').strip()
+        field = request.query_params.get('field', 'origin')
+        other = request.query_params.get('other', '').strip()
+        if field not in ('origin', 'destination'):
+            return Response({'detail': 'Le champ doit être origin ou destination.'}, status=400)
+        if len(query) < 2:
+            return Response({'results': []})
+
+        base = Trip.objects.filter(
+            status=Trip.Status.PUBLISHED,
+            departure_at__gt=timezone.now(),
+            seats_available__gt=0,
+        ).select_related('origin', 'destination')
+        current_locality = 'origin' if field == 'origin' else 'destination'
+        current_meeting = f'{current_locality}_meeting_point'
+        other_locality = 'destination' if field == 'origin' else 'origin'
+        other_meeting = f'{other_locality}_meeting_point'
+
+        if other:
+            base = base.filter(
+                Q(**{f'{other_locality}__name__iexact': other})
+                | Q(**{f'{other_meeting}__iexact': other})
+                | Q(**{f'{other_locality}__name__icontains': other})
+                | Q(**{f'{other_meeting}__icontains': other})
+            )
+        trips = base.filter(
+            Q(**{f'{current_locality}__name__icontains': query})
+            | Q(**{f'{current_meeting}__icontains': query})
+        ).order_by('departure_at')[:500]
+
+        suggestions = {}
+        for trip in trips:
+            locality = getattr(trip, current_locality)
+            meeting = getattr(trip, current_meeting).strip()
+            candidates = [(locality.name, f'{locality.name} · Ville', 'city')]
+            if meeting and meeting.casefold() != locality.name.casefold():
+                candidates.append((meeting, f'{meeting} · {locality.name}', 'meeting-point'))
+            for value, label, kind in candidates:
+                if query.casefold() not in value.casefold():
+                    continue
+                item = suggestions.setdefault(value.casefold(), {
+                    'value': value, 'label': label, 'kind': kind, 'trip_count': 0,
+                })
+                item['trip_count'] += 1
+
+        ordered = sorted(
+            suggestions.values(),
+            key=lambda item: (
+                not item['value'].casefold().startswith(query.casefold()),
+                -item['trip_count'], item['value'].casefold(),
+            ),
+        )
+        return Response({'results': ordered[:12]})
+
+
+class VehicleListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser, MultiPartParser]
+
+    @staticmethod
+    def _can_manage_vehicles(request):
+        claims = request.auth or {}
+        return claims.get('account_type') == 'COMPANY' or (
+            claims.get('account_type') == 'INDIVIDUAL'
+            and claims.get('individual_role') == 'DRIVER'
+        )
+
+    def get(self, request):
+        if not self._can_manage_vehicles(request):
+            return Response({'detail': 'La gestion de véhicule est réservée aux conducteurs.'}, status=403)
         vehicles = Vehicle.objects.filter(owner_id=request.user.id)
         return Response(VehicleSerializer(vehicles, many=True).data)
 
     def post(self, request):
+        if not self._can_manage_vehicles(request):
+            return Response({'detail': 'La gestion de véhicule est réservée aux conducteurs.'}, status=403)
         serializer = VehicleInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
-        registration_document = values.pop('registration_document')
-        insurance_document = values.pop('insurance_document')
-        values['registration'] = values['registration'].strip().upper()
+        registration = values.get('registration')
+        values['registration'] = (registration or '').strip().upper() or None
+        values['make'] = values['make'].strip()
+        values['model_name'] = values.get('model_name', '').strip()
         try:
             vehicle = Vehicle.objects.create(
                 **values, owner_id=request.user.id,
-                registration_document=registration_document.read(),
-                registration_document_type=registration_document.content_type,
-                insurance_document=insurance_document.read(),
-                insurance_document_type=insurance_document.content_type,
             )
         except IntegrityError:
             return Response({'registration': 'Cette immatriculation est déjà enregistrée.'}, status=409)
@@ -258,15 +323,9 @@ class TripLifecycleView(APIView):
         if action == 'start':
             if trip.status != Trip.Status.PUBLISHED:
                 return Response({'detail': 'Seul un trajet publié peut démarrer.'}, status=409)
-            if trip.departure_at > timezone.now():
-                return Response({'detail': 'Le départ est prévu dans le futur.'}, status=409)
-            vehicle = Vehicle.objects.filter(
-                pk=trip.vehicle_id, owner_id=trip.driver_id,
-                status=Vehicle.Status.VERIFIED,
-                insurance_expires_at__gte=timezone.localdate(),
-            ).first()
+            vehicle = Vehicle.objects.filter(pk=trip.vehicle_id, owner_id=trip.driver_id).first()
             if vehicle is None:
-                return Response({'detail': 'Le véhicule ou son assurance n’est plus valide.'}, status=409)
+                return Response({'detail': 'Le véhicule associé au trajet est introuvable.'}, status=409)
             if trip.publisher_account_type == 'COMPANY':
                 assigned = CompanyDriver.objects.filter(
                     pk=trip.assigned_company_driver_id,
@@ -401,7 +460,9 @@ class PlaceSearchView(APIView):
         if len(query) < 2 or len(query) > 200:
             return Response({'detail': 'Saisissez un lieu contenant entre 2 et 200 caractères.'}, status=400)
 
-        cache_key = 'osm-place-search:' + hashlib.sha256(query.casefold().encode()).hexdigest()
+        # v4 conserve aussi le type et l'identifiant OSM pour écarter les POI
+        # (stades, parkings...) des choix de ville/quartier.
+        cache_key = 'osm-place-search:v4:' + hashlib.sha256(query.casefold().encode()).hexdigest()
         cached_results = cache.get(cache_key)
         if cached_results is not None:
             return Response({'results': cached_results, 'source': 'Nominatim / OpenStreetMap', 'cached': True})
@@ -421,7 +482,10 @@ class PlaceSearchView(APIView):
         try:
             response = requests.get(
                 settings.OSM_NOMINATIM_URL,
-                params={'q': query, 'format': 'jsonv2', 'limit': 5, 'countrycodes': 'cm'},
+                params={
+                    'q': query, 'format': 'jsonv2', 'limit': 20,
+                    'countrycodes': 'cm', 'addressdetails': 1,
+                },
                 headers={'User-Agent': settings.OSM_NOMINATIM_USER_AGENT},
                 timeout=8,
             )
@@ -443,12 +507,76 @@ class PlaceSearchView(APIView):
             return Response({'detail': 'La réponse de recherche OpenStreetMap est invalide.'}, status=503)
 
         results = [
-            {'lat': place['lat'], 'lon': place['lon'], 'display_name': place['display_name']}
+            {
+                'lat': place['lat'],
+                'lon': place['lon'],
+                'name': place.get('name') or place['display_name'].split(',')[0].strip(),
+                'display_name': place['display_name'],
+                'osm_type': place.get('osm_type', ''),
+                'osm_id': place.get('osm_id'),
+                'class': place.get('class', ''),
+                'type': place.get('type', ''),
+                'address': place.get('address', {}),
+            }
             for place in places
             if place.get('lat') and place.get('lon') and place.get('display_name')
         ]
         cache.set(cache_key, results, 60 * 60 * 24)
         return Response({'results': results, 'source': 'Nominatim / OpenStreetMap', 'cached': False})
+
+
+class PlaceReverseView(APIView):
+    """Déduit une ville d'une coordonnée GPS sans enregistrer la position précise."""
+    permission_classes = []
+
+    def get(self, request):
+        try:
+            latitude = float(request.query_params['lat'])
+            longitude = float(request.query_params['lon'])
+        except (KeyError, TypeError, ValueError):
+            return Response({'detail': 'Latitude et longitude sont nécessaires.'}, status=400)
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            return Response({'detail': 'Coordonnées GPS hors limites.'}, status=400)
+
+        cache_key = f'osm-reverse:{latitude:.4f}:{longitude:.4f}'
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response({**cached, 'cached': True})
+
+        global _last_nominatim_request
+        with _nominatim_lock:
+            now = time.monotonic()
+            wait_seconds = 1.0 - (now - _last_nominatim_request)
+            if wait_seconds > 0:
+                return Response(
+                    {'detail': 'Patientez une seconde avant une nouvelle recherche de lieu.'},
+                    status=429,
+                    headers={'Retry-After': str(max(1, int(wait_seconds + 0.99)))},
+                )
+            _last_nominatim_request = now
+
+        try:
+            response = requests.get(
+                settings.OSM_NOMINATIM_REVERSE_URL,
+                params={'lat': latitude, 'lon': longitude, 'format': 'jsonv2', 'addressdetails': 1, 'zoom': 10},
+                headers={'User-Agent': settings.OSM_NOMINATIM_USER_AGENT},
+                timeout=8,
+            )
+        except requests.RequestException:
+            return Response({'detail': 'Le service OpenStreetMap est indisponible.'}, status=503)
+        if response.status_code != 200:
+            return Response({'detail': 'Impossible de retrouver votre ville avec OpenStreetMap.'}, status=503)
+        try:
+            address = response.json().get('address', {})
+        except (AttributeError, ValueError):
+            return Response({'detail': 'Réponse OpenStreetMap invalide.'}, status=503)
+        city = next((address.get(key) for key in ('city', 'town', 'village', 'municipality', 'suburb', 'county')
+                     if address.get(key)), '')
+        if not city:
+            return Response({'detail': 'Aucune ville trouvée à proximité de votre position.'}, status=404)
+        result = {'city': city, 'source': 'Nominatim / OpenStreetMap'}
+        cache.set(cache_key, result, 60 * 60 * 24)
+        return Response({**result, 'cached': False})
 
 
 class DirectionsView(APIView):
@@ -553,6 +681,7 @@ class InternalCompanyDriverCardView(APIView):
             return response
         vehicle = Vehicle.objects.filter(pk=trip.vehicle_id).first()
         return Response({
+            'id': str(driver.id),
             'display_name': driver.full_name,
             'license_number': driver.license_number,
             'has_photo': bool(driver.photo),

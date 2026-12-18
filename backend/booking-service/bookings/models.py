@@ -28,8 +28,8 @@ class Reservation(models.Model):
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING_PAYMENT, db_index=True)
     expires_at = models.DateTimeField(null=True, blank=True)
-    # Le code en clair n'est jamais conservé. Il est communiqué une fois au passager
-    # à la confirmation, puis comparé à ce condensat par le conducteur au départ.
+    # Le code reste accessible au passager jusqu'à sa validation au départ.
+    departure_code = models.CharField(max_length=6, blank=True, default='')
     departure_code_digest = models.CharField(max_length=64, blank=True, default='')
     departure_code_used_at = models.DateTimeField(null=True, blank=True)
     is_express = models.BooleanField(default=False)

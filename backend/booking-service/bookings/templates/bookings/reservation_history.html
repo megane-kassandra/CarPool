@@ -1,0 +1,21 @@
+{% extends "shared/base.html" %}
+{% load static %}
+{% block title %}Mes réservations · CarPool{% endblock %}
+{% block content %}
+<main id="reservation-history" class="mx-auto max-w-[1180px] px-5 pb-16 pt-8 lg:px-10">
+  <header class="view-hero animate-rise">
+    <p class="text-sm font-extrabold uppercase tracking-[.15em] text-[#f2c354]">Mon espace passager</p>
+    <h1 class="mt-3 text-[clamp(36px,4vw,54px)] font-extrabold">Mes réservations</h1>
+    <p class="mt-3 text-lg text-white/85">Retrouvez vos réservations passées et à venir, leur état et tous les détails du trajet.</p>
+  </header>
+  <p id="reservation-history-status" class="mt-7 text-base text-[#68746e]" aria-live="polite">Chargement de votre historique…</p>
+  <section id="reservation-history-list" class="mt-5 space-y-4" aria-live="polite"></section>
+  <section id="reservation-history-empty" class="empty-state mt-5 hidden">
+    <span class="empty-state-icon" aria-hidden="true">↗</span>
+    <h2 class="mt-4 text-2xl font-extrabold">Aucune réservation pour le moment</h2>
+    <p class="mt-2 max-w-lg text-base leading-7 text-[#68746e]">Vos réservations apparaîtront ici après votre première demande de place.</p>
+    <a href="{{ service_urls.trip }}/" class="mt-5 inline-flex rounded-xl bg-[#08734f] px-5 py-3.5 font-bold text-white">Rechercher un trajet</a>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/reservation-history.js' %}?v=reservation-history-20261214"></script>{% endblock %}

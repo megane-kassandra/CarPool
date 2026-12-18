@@ -20,6 +20,8 @@ class TripSerializer(serializers.ModelSerializer):
         model = Trip
         fields = (
             'id', 'driver_id', 'publisher_account_type', 'origin', 'destination',
+            'origin_meeting_point', 'destination_meeting_point', 'origin_latitude', 'origin_longitude',
+            'destination_latitude', 'destination_longitude',
             'departure_at', 'price_per_seat', 'seats_total', 'seats_available',
             'vehicle_id', 'express_enabled', 'status', 'created_at',
             'gps_sharing_enabled',
@@ -33,12 +35,21 @@ class TripCreateSerializer(serializers.ModelSerializer):
 
     origin = serializers.PrimaryKeyRelatedField(queryset=Locality.objects.filter(is_active=True))
     destination = serializers.PrimaryKeyRelatedField(queryset=Locality.objects.filter(is_active=True))
+    origin_meeting_point = serializers.CharField(max_length=160, required=False, allow_blank=True, default='')
+    destination_meeting_point = serializers.CharField(max_length=160, required=False, allow_blank=True, default='')
+    origin_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90, required=False, allow_null=True)
+    origin_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180, required=False, allow_null=True)
+    destination_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-90, max_value=90, required=False, allow_null=True)
+    destination_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, min_value=-180, max_value=180, required=False, allow_null=True)
     seats_total = serializers.IntegerField(min_value=1, max_value=60)
     price_per_seat = serializers.IntegerField(min_value=0)
+    vehicle_id = serializers.UUIDField(required=True)
 
     class Meta:
         model = Trip
-        fields = ('origin', 'destination', 'departure_at', 'price_per_seat',
+        fields = ('origin', 'destination', 'origin_meeting_point', 'destination_meeting_point',
+                  'origin_latitude', 'origin_longitude', 'destination_latitude',
+                  'destination_longitude', 'departure_at', 'price_per_seat',
                   'seats_total', 'vehicle_id', 'express_enabled')
 
     def validate_departure_at(self, value):
@@ -47,8 +58,27 @@ class TripCreateSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        for point in ('origin', 'destination'):
+            latitude = attrs.get(f'{point}_latitude')
+            longitude = attrs.get(f'{point}_longitude')
+            if (latitude is None) != (longitude is None):
+                raise serializers.ValidationError({
+                    f'{point}_latitude': 'Latitude et longitude doivent être fournies ensemble.'
+                })
+
+        # Deux villes identiques sont permises uniquement si le trajet relie deux points distincts.
         if attrs['origin'] == attrs['destination']:
-            raise serializers.ValidationError("Le départ et l'arrivée doivent être différents.")
+            origin_coords = (attrs.get('origin_latitude'), attrs.get('origin_longitude'))
+            destination_coords = (attrs.get('destination_latitude'), attrs.get('destination_longitude'))
+            has_distinct_stops = (
+                None not in origin_coords
+                and None not in destination_coords
+                and origin_coords != destination_coords
+            )
+            if not has_distinct_stops:
+                raise serializers.ValidationError({
+                    'destination': 'Pour un trajet dans une même ville, choisissez deux points de rendez-vous distincts.'
+                })
         return attrs
 
     def create(self, validated_data):
@@ -106,22 +136,17 @@ class TripLocationSerializer(serializers.Serializer):
 
 
 class VehicleInputSerializer(serializers.Serializer):
-    registration = serializers.CharField(max_length=24)
+    registration = serializers.CharField(max_length=24, required=False, allow_blank=True, allow_null=True)
     make = serializers.CharField(max_length=80)
-    model_name = serializers.CharField(max_length=80)
+    model_name = serializers.CharField(max_length=80, required=False, allow_blank=True, default='')
     capacity = serializers.IntegerField(min_value=1, max_value=60)
-    insurance_expires_at = serializers.DateField()
-    registration_document = serializers.FileField()
-    insurance_document = serializers.FileField()
+    insurance_expires_at = serializers.DateField(required=False, allow_null=True)
 
-    def validate(self, attrs):
-        for name in ('registration_document', 'insurance_document'):
-            uploaded = attrs[name]
-            if uploaded.size > 10 * 1024 * 1024:
-                raise serializers.ValidationError({name: 'Taille maximale : 10 Mo.'})
-            if uploaded.content_type not in ('application/pdf', 'image/jpeg', 'image/png'):
-                raise serializers.ValidationError({name: 'Formats acceptés : PDF, JPEG ou PNG.'})
-        return attrs
+    def validate_make(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('La marque est obligatoire.')
+        return value
 
 
 class VehicleSerializer(serializers.ModelSerializer):

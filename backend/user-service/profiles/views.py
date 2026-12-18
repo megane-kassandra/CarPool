@@ -20,6 +20,7 @@ from .serializers import (
     PhotoUploadSerializer, PublicProfileSerializer,
     InternalCardSerializer
 )
+from .identity_verification import IdentityVerificationUnavailable, verify_identity
 
 
 class MyProfileView(generics.RetrieveUpdateAPIView):
@@ -47,16 +48,14 @@ class ProfileDetailView(generics.RetrieveAPIView):
     
 
 PHOTO_ERRORS = {
-    'no_face': "Aucun visage détecté sur la photo.",
-    'multiple_faces': "La photo doit montrer une seule personne.",
-    'too_blurry': "La photo est trop floue.",
-    'too_dark': "La photo est trop sombre.",
-    'invalid_image': "Le fichier n'est pas une image valide.",
+    'document_unreadable': "Le recto de la CNI est illisible ou ne contient pas de visage détectable.",
+    'document_mismatch': "Le visage du selfie ne correspond pas au portrait de la CNI.",
+    'document_expired': "La CNI semble expirée. Vérifiez la date ou demandez une revue manuelle.",
 }
 
 
 class MyPhotoView(APIView):
-    """GET : je relis MA photo. PUT : j'envoie une photo + mon document pour la faire vérifier."""
+    """Enregistre selfie et CNI uniquement après une comparaison faciale réussie."""
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser]
 
@@ -72,53 +71,52 @@ class MyPhotoView(APIView):
         s = PhotoUploadSerializer(data=request.data)
         s.is_valid(raise_exception=True)
         photo = s.validated_data['photo']
+        document = s.validated_data.get('document')
         photo_bytes = photo.read()
-        document_bytes = s.validated_data['document'].read()
-
-        engine = get_engine()
+        document_bytes = document.read() if document else None
         try:
-            check = engine.check_photo(photo_bytes)
-            if not check.ok:
-                return Response(
-                    {'code': check.reason, 'detail': PHOTO_ERRORS.get(check.reason, 'Photo refusée.')},
-                    status=400)
-            result = engine.compare(photo_bytes, document_bytes,
-                                    threshold=settings.DOCUMENT_MATCH_THRESHOLD)
-        except FaceEngineError:
-            return Response({'detail': 'Service de reconnaissance faciale indisponible.'}, status=503)
-
-        if result.reason:
-            return Response({'code': 'document_unreadable',
-                             'detail': "Le visage n'a pas pu être lu sur le document."}, status=400)
+            result = verify_identity(
+                selfie=photo_bytes,
+                document_front=document_bytes,
+            )
+        except IdentityVerificationUnavailable as exc:
+            return Response({'detail': str(exc)}, status=503)
+        if result.status != Profile.VERIF_VERIFIED:
+            return Response({
+                'detail': 'La photo de profil et le portrait de la CNI ne correspondent pas. Choisissez deux images où votre visage est visible.',
+                'verification_status': result.status,
+                'reason': result.reason,
+            }, status=422)
 
         account_type = (request.auth or {}).get('account_type', 'INDIVIDUAL')
         profile, _ = Profile.objects.get_or_create(
             user_id=request.user.id, defaults={'account_type': account_type})
-        had_photo = bool(profile.photo)
-
-        if result.match:
-            new_status = Profile.VERIF_VERIFIED
-        elif result.similarity >= settings.DOCUMENT_REVIEW_THRESHOLD and not had_photo:
-            # Doute (vieille CNI, mauvaise lumière) : l'administrateur tranchera à la main.
-            new_status = Profile.VERIF_REVIEW
-        else:
-            # Refusée. Si une photo vérifiée existe déjà, elle reste en place et son statut ne change pas.
-            if not had_photo:
-                profile.verification_status = Profile.VERIF_REJECTED
-                profile.save(update_fields=['verification_status', 'updated_at'])
-            return Response({'code': 'document_mismatch',
-                             'detail': 'La photo ne correspond pas au visage du document.'}, status=422)
 
         now = timezone.now()
         profile.photo = photo_bytes
         profile.photo_content_type = photo.content_type
         profile.photo_updated_at = now
-        profile.verification_status = new_status
+        profile.identity_document = document_bytes
+        profile.identity_document_content_type = document.content_type
+        profile.identity_document_updated_at = now
+        profile.verification_status = Profile.VERIF_VERIFIED
         profile.verification_score = result.similarity
-        profile.verified_at = now if new_status == Profile.VERIF_VERIFIED else None
+        profile.verified_at = now
         profile.save()
-        code = 200 if new_status == Profile.VERIF_VERIFIED else 202
-        return Response({'verification_status': new_status}, status=code)
+        return Response({'verification_status': Profile.VERIF_VERIFIED}, status=200)
+
+
+class MyIdentityDocumentView(APIView):
+    """GET /api/v1/users/me/identity-document/ : pièce d'identité privée du titulaire."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        profile = Profile.objects.filter(user_id=request.user.id).first()
+        if not profile or not profile.identity_document:
+            return Response({'detail': 'Aucune pièce d’identité enregistrée.'}, status=404)
+        response = HttpResponse(bytes(profile.identity_document), content_type=profile.identity_document_content_type)
+        response['Cache-Control'] = 'private, no-store'
+        return response
     
     
 LOCK_AFTER_FAILURES = 5
@@ -144,8 +142,8 @@ class FaceLoginSettingView(APIView):
 
         if not s.validated_data['consent']:
             return Response({'detail': 'Le consentement explicite est nécessaire.'}, status=400)
-        if not profile or not profile.photo or not profile.is_verified:
-            return Response({'detail': 'Une photo 4x4 vérifiée est nécessaire.'}, status=409)
+        if not profile or not profile.photo:
+            return Response({'detail': 'Ajoutez une photo de profil pour activer cette option facultative.'}, status=409)
         profile.face_login_enabled = True
         profile.face_consent_at = timezone.now()
         profile.save(update_fields=['face_login_enabled', 'face_consent_at', 'updated_at'])
@@ -176,8 +174,8 @@ class InternalFaceVerifyView(APIView):
         capture_bytes = s.validated_data['capture'].read()
 
         profile = Profile.objects.filter(user_id=user_id).first()
-        # Compte inconnu, option désactivée ou photo non vérifiée : même réponse, on ne révèle rien de plus.
-        if not (profile and profile.face_login_enabled and profile.photo and profile.is_verified):
+        # L'option reste explicite et facultative; une photo suffit pour la démonstration.
+        if not (profile and profile.face_login_enabled and profile.photo):
             return Response({'match': False, 'reason': 'not_enabled'})
         if is_locked(user_id):
             return Response({'match': False, 'reason': 'locked'})
@@ -199,7 +197,7 @@ class InternalFaceVerifyView(APIView):
     
     
 class InternalCardView(APIView):
-    """GET /internal/users/<id>/card/ : nom, ville, note et présence d'une photo vérifiée."""
+    """GET /internal/users/<id>/card/ : nom, ville, note et présence d'une photo."""
     authentication_classes = []
     permission_classes = [HasInternalKey]
 
@@ -211,16 +209,17 @@ class InternalCardView(APIView):
 
 
 class InternalPhotoView(APIView):
-    """GET /internal/users/<id>/photo/ : la photo 4x4, seulement si elle est vérifiée.
+    """GET /internal/users/<id>/photo/ : sert la photo au Booking Service.
 
-    Le Booking Service décide QUI peut la voir et JUSQU'À QUAND ; ici on ne sert que la photo.
+    Le Booking Service décide qui peut la voir et pendant quelle période; ici on
+    ne sert la photo qu'à un appel interne authentifié.
     """
     authentication_classes = []
     permission_classes = [HasInternalKey]
 
     def get(self, request, user_id):
         profile = Profile.objects.filter(user_id=user_id).first()
-        if not profile or not profile.photo or not profile.is_verified:
+        if not profile or not profile.photo:
             return Response({'detail': 'Aucune photo.'}, status=404)
         response = HttpResponse(bytes(profile.photo), content_type=profile.photo_content_type)
         response['Cache-Control'] = 'private, no-store'

@@ -1,12 +1,13 @@
 # CarPool — démarrer les services Django
 
-CarPool utilise cinq services métier Django indépendants. Les pages restent en HTML, Tailwind CSS chargé par CDN et JavaScript natif. Une plateforme Python ajoute une passerelle, un service de configuration, un registre de services et un bus d’événements RabbitMQ. **Node.js, npm et `node_modules` ne sont pas nécessaires.**
+CarPool utilise cinq services métier Django indépendants. Le User Service intègre la vérification du selfie et de la CNI à partir de la logique du dossier `Example_recon_faciale`; il ne dépend pas de ce dossier au démarrage. Les pages restent en HTML, Tailwind CSS chargé par CDN et JavaScript natif. Une plateforme Python ajoute une passerelle, un service de configuration, un registre de services et un bus d’événements RabbitMQ. **Node.js, npm et `node_modules` ne sont pas nécessaires.**
 
 ## Prérequis
 
 - Python 3.10 ou ultérieur
 - PostgreSQL démarré et configuré selon les variables du fichier `.env` à la racine
 - L’environnement virtuel et les dépendances Python du service choisi
+- Pour comparer le selfie à la CNI : Pillow et OpenCV contrib installés dans l’environnement du User Service. Aucun compte ni identifiant AWS n’est demandé.
 - Une connexion Internet pour charger Tailwind CSS dans le navigateur et les cartes OpenStreetMap
 
 Copiez `.env.example` en `.env` si vous n’avez pas encore de configuration, puis remplacez les mots de passe et secrets avant le premier démarrage. Gardez `JWT_SIGNING_KEY` et `INTERNAL_API_KEY` identiques entre les services, car ils servent aux échanges internes. `CORS_ALLOWED_ORIGINS` contient les origines des services Django et de la passerelle.
@@ -42,13 +43,13 @@ Chaque composant a un rôle séparé :
 
 Les services Python sont dans `backend/gateway-service`, `backend/config-service` et `backend/registry-service`. `backend/shared/platform_client.py` interroge configuration et registre; les clients HTTP entre services résolvent leurs destinations depuis le registre en mode intégré. Le lancement individuel Django conserve les URL directes comme mode de dépannage.
 
-Le registre utilise des baux en mémoire de 60 secondes. `scripts/start_stack.py` annonce les cinq services après leur démarrage, puis renouvelle leurs baux; un redémarrage de cette pile réenregistre les instances. Il n’y a pas de données de registre persistées à restaurer.
+Le registre utilise des baux en mémoire de 60 secondes. `scripts/start_stack.py` annonce les cinq services Django après leur démarrage, puis renouvelle leurs baux; un redémarrage de cette pile réenregistre les instances. Il n’y a pas de données de registre persistées à restaurer.
 
 Les événements `trip.published`, `trip.cancelled`, `trip.started`, `trip.completed`, `booking.created`, `booking.confirmed` et `booking.cancelled` sont publiés sur l’échange durable `carpool.events` avec Pika. La file durable `carpool.messaging-events` reçoit `trip.*` et `booking.*`; le worker du service Messagerie les enregistre de façon idempotente dans sa table `EventInbox`. Ces événements servent de base aux traitements asynchrones futurs. La réponse de l’API métier n’est pas bloquée si RabbitMQ est momentanément indisponible; dans ce cas, l’échec est journalisé. L’implémentation actuelle ne possède pas encore de transactional outbox.
 
 ### Étapes de mise en place et lancement intégré
 
-1. **Préparer la configuration.** Depuis la racine, copiez `.env.example` vers `.env`. Définissez des mots de passe propres à chaque rôle PostgreSQL et RabbitMQ, une clé Django, une clé `JWT_SIGNING_KEY` commune aux services et un `INTERNAL_API_KEY` commun. Si le mot de passe RabbitMQ contient des caractères spéciaux, encodez-le dans `RABBITMQ_URL` au format URL.
+1. **Préparer la configuration.** Depuis la racine, copiez `.env.example` vers `.env`. Définissez des mots de passe propres à chaque rôle PostgreSQL et RabbitMQ, une clé Django, une clé `JWT_SIGNING_KEY` commune aux services et un `INTERNAL_API_KEY` commun. La comparaison obligatoire selfie–CNI fonctionne localement avec OpenCV YuNet et SFace; aucune clé AWS ni aucun service cloud de reconnaissance n’est requis. Les modèles sont téléchargés une fois, à la première comparaison, puis conservés localement et vérifiés par empreinte. Si le mot de passe RabbitMQ contient des caractères spéciaux, encodez-le dans `RABBITMQ_URL` au format URL.
 
 2. **Installer les environnements Python.** Chaque service garde son propre environnement virtuel. La passerelle a également besoin de Django, `requests` et `python-dotenv`; les producteurs et le worker installent Pika depuis leurs fichiers de dépendances.
 
@@ -71,9 +72,12 @@ Les événements `trip.published`, `trip.cancelled`, `trip.started`, `trip.compl
      (cd "backend/$service" && .venv/bin/python manage.py migrate)
    done
    (cd backend/trip-service && .venv/bin/python manage.py seed_localities)
+   (cd backend/trip-service && .venv/bin/python manage.py seed_demo_trips)
    ```
 
-5. **Démarrer la plateforme Python.** Fermez d’abord les anciens serveurs `runserver` s’ils occupent les ports 8000–8004. Le superviseur démarre configuration et registre, les cinq services, enregistre leurs baux, démarre la passerelle puis le consommateur RabbitMQ. Les logs de tous les processus apparaissent dans ce terminal.
+   `seed_demo_trips` ajoute six trajets et trois véhicules fictifs pour explorer la recherche. Cette commande est facultative; elle peut être relancée sans créer de doublons.
+
+5. **Démarrer la plateforme Python.** Fermez d’abord les anciens serveurs s’ils occupent les ports 8000–8004. Le superviseur démarre configuration, registre, les cinq services Django, la passerelle puis le consommateur RabbitMQ. Les logs de tous les processus apparaissent dans ce terminal.
 
    ```sh
    python3 scripts/start_stack.py
@@ -97,6 +101,15 @@ Les événements `trip.published`, `trip.cancelled`, `trip.started`, `trip.compl
 3. À chaque requête, l’API Gateway lit le plan de routage auprès du Configuration Service, puis récupère une instance active auprès du registre. Il transmet méthode, chemin, paramètres, corps et en-têtes utiles au service, et renvoie sa réponse au navigateur.
 4. Les appels métier synchrones entre réservations, trajets, profils et authentification résolvent aussi l’adresse du destinataire via le registre lorsque `SERVICE_DISCOVERY_ENABLED=True`.
 5. Après une création de trajet ou un changement de réservation, le service producteur envoie un événement JSON versionné à RabbitMQ. Le worker Messagerie confirme chaque message après son insertion; la clé d’événement unique évite les doublons lors d’une nouvelle livraison.
+6. À l’inscription, un compte Particulier choisit le parcours Passager ou Conducteur. Les deux parcours peuvent rechercher et réserver; seul le Conducteur peut publier. Le parcours Conducteur ajoute l’enregistrement d’un véhicule (marque et nombre de places obligatoires, autres détails facultatifs). Le selfie et le recto de la CNI sont comparés localement avec YuNet/SFace; la connexion par visage reste facultative.
+7. Lors de la publication, un même sélecteur propose les villes desservies et les quartiers habités trouvés avec OpenStreetMap. Les suggestions de quartier sont rattachées à leur ville et les lieux de type stade, parking ou commerce sont écartés de cette liste. Le conducteur peut aussi sélectionner un point de rendez-vous précis pour chaque extrémité; cela permet les trajets entre deux lieux d’une même ville. OpenStreetMap/OSRM estime la distance routière; le prix affiché par place est `max(500, ceil(distance_km × TRIP_PRICE_PER_KM ÷ 100) × 100)` FCFA. Le tarif de référence est 50 FCFA/km par place, arrondi aux 100 FCFA supérieurs, avec un minimum de 500 FCFA; il se règle avec `TRIP_PRICE_PER_KM` dans `.env`.
+
+#### Sources et limites des données géographiques
+
+- Le [Géoportail national de l’INC](https://www.geoportail.cm/rest-services) publie des services WFS/WMS, notamment pour les limites administratives. Son [catalogue national](https://www.geoportail.cm/en/national-atlas) décrit les limites régionales, mais ne fournit pas actuellement un inventaire public exhaustif et géoréférencé des quartiers de toutes les villes.
+- L’[INC présente son Fichier national des localités](https://www.inc-cameroon.cm/fichier-des-localites/) comme un référentiel de localités avec coordonnées et rattachement administratif. La page consultée ne donne accès qu’à des livraisons régionales; ce fichier ne remplace donc pas un catalogue complet des quartiers urbains.
+- L’[annuaire statistique 2024 du MINHDU](https://www.minhdu.gov.cm/wp-content/uploads/2026/03/ANNUAIRE-MINHDU-2024-FR.pdf) documente des quartiers dans plusieurs communes, mais sous forme d’exemples de projets et sans géométrie complète pour chaque ville.
+- Le sélecteur utilise donc les noms et positions disponibles dans OpenStreetMap via Nominatim. OSM est une base cartographique collaborative, utile mais incomplète et non officielle; la liste affichée correspond aux quartiers qu’elle contient et ne peut pas être présentée comme exhaustive. Les résultats gardent leur type et leur identifiant OSM pendant la recherche afin d’éviter de confondre un quartier avec un stade ou un lieu homonyme.
 
 Configuration et registre n’exigent pas de base de données. L’API Gateway n’écrit pas de données métier. Les données des services métier restent dans PostgreSQL. La console de gestion RabbitMQ, <http://127.0.0.1:15672/>, utilise les identifiants `RABBITMQ_DEFAULT_USER` et `RABBITMQ_DEFAULT_PASS` du `.env`.
 
@@ -113,7 +126,7 @@ Configuration et registre n’exigent pas de base de données. L’API Gateway n
 | Registry | `DELETE /api/v1/instances/{service}/{instance_id}/` | `X-Internal-Key` | Retire l’instance à l’arrêt propre. |
 | Gateway | `GET /health/` | Public | Vérifie le Gateway, la configuration et le registre. Renvoie 503 si un composant de plateforme manque. |
 
-La configuration modifiable se trouve dans `backend/config-service/config.json`. Les clés de service doivent correspondre aux noms utilisés dans l’enregistrement (`auth`, `trip`, `booking`, `messaging`, `profile`); les préfixes d’URL correspondants sont déclarés dans `gateway.routes`. Le Gateway n’accepte que les préfixes présents dans cette table.
+La configuration modifiable se trouve dans `backend/config-service/config.json`. Les clés de service doivent correspondre aux noms utilisés dans l’enregistrement (`auth`, `trip`, `booking`, `messaging`, `profile`); les préfixes d’URL correspondants sont déclarés dans `gateway.routes`.
 
 Les événements publiés ont la forme `{id, type, version, source, occurred_at, payload}`. `id` est un UUID unique, `occurred_at` est en UTC et `payload` ne transporte que les identifiants et champs nécessaires aux consommateurs. La boîte de réception `EventInbox` garde l’UUID comme clé primaire pour rendre la consommation répétée idempotente.
 
@@ -122,6 +135,7 @@ Les événements publiés ont la forme `{id, type, version, source, occurred_at,
 - `backend/gateway-service/` : reverse proxy Django et service statique partagé.
 - `backend/config-service/` : service de configuration Python sans base de données.
 - `backend/registry-service/` : registre Python avec baux et API de découverte.
+- `backend/user-service/profiles/face_engine.py` et `identity_verification.py` : comparaison du selfie avec le portrait de la CNI inspirée du dossier `Example_recon_faciale`.
 - `backend/shared/platform_client.py` : client du registre/configuration utilisé par le contexte HTML et les appels HTTP interservices.
 - `backend/shared/event_bus.py` : publication RabbitMQ versionnée avec confirmation du broker.
 - `backend/messaging-service/messaging/management/commands/consume_events.py` : consommateur avec ack après persistance et réinsertion en file si le stockage échoue.
@@ -138,6 +152,10 @@ Le registre est volontairement en mémoire pour ce lancement local. En productio
 - **Le worker ne reçoit aucun événement** : vérifiez l’état RabbitMQ, la valeur de `RABBITMQ_URL` et les logs du consommateur. Vérifiez aussi que la migration `messaging.0002_eventinbox` a été appliquée.
 - **Page sans CSS derrière la passerelle** : gardez `STATIC_URL='/static/'` sur les services. La passerelle sert le répertoire partagé `backend/shared/static/` à `/static/`.
 - **Ports déjà utilisés** : arrêtez les anciens serveurs lancés séparément avant `scripts/start_stack.py`, ou fermez leurs terminaux avec `Ctrl+C`.
+- **Le rôle Conducteur/Passager ne semble pas pris en compte** : déconnectez-vous puis reconnectez-vous pour recevoir un jeton contenant le rôle du compte. Les anciens jetons émis avant cette modification ne le contiennent pas.
+- **Véhicule demandé avant publication** : dans l’étape « Véhicule, places et prix », choisissez « Enregistrer un véhicule ». Seule la marque et la capacité sont requises; modèle et immatriculation sont facultatifs. Les documents et l’assurance ne sont pas contrôlés dans ce MVP.
+- **Comparaison selfie–CNI indisponible** : vérifiez que `opencv-contrib-python-headless` et Pillow sont installés dans le venv du User Service, que `FACE_ENGINE=local` est défini et que le disque dispose d’assez d’espace pour télécharger les modèles YuNet/SFace à la première comparaison. Aucune clé AWS n’est nécessaire.
+- **Ville non détectée dans le profil** : autorisez la géolocalisation depuis le navigateur; la page convertit la position en ville avec Nominatim d’OpenStreetMap et enregistre le résultat automatiquement.
 - **Message de configuration manquante de Docker** : exécutez Compose avec `--env-file .env` depuis la racine du dépôt.
 
 ## Mode autonome — lancer un seul service sans passerelle
@@ -214,14 +232,30 @@ Lancez le service associé au port avant d’ouvrir son lien.
 
 ## Comptes de test locaux
 
-Ces deux comptes sont présents dans la base locale de l’Auth Service (`127.0.0.1:8000`) et la connexion a été vérifiée. Utilisez le numéro complet ou le numéro local pour vous connecter :
+Ces comptes de démonstration sont créés par les commandes de préparation des données. Leurs numéros sont déjà confirmés pour tester les parcours. Utilisez le numéro complet ou le numéro local pour vous connecter :
 
-| Usage de démonstration | Téléphone | Mot de passe |
+| Rôle | Téléphone | Mot de passe |
 |---|---|---|
-| Compte A | `+237699987401` | `CarPool-Test-2026!` |
-| Compte B | `+237699987402` | `CarPool-Test-2026!` |
+| Chauffeur 1 | `+237699987401` | `CarPool-Test-2026!` |
+| Chauffeur 2 | `+237699987402` | `CarPool-Test-2026!` |
+| Chauffeur 3 | `+237699987403` | `CarPool-Test-2026!` |
+| Chauffeur 4 | `+237699987404` | `CarPool-Test-2026!` |
+| Passagère | `+237699987405` | `CarPool-Test-2026!` |
 
-Ce sont des comptes individuels non vérifiés (`phone_verified=false`). Ils permettent de parcourir les vues connectées et le profil vide; ils ne permettent pas de publier un trajet ni d’utiliser le suivi GPS. Pour tester ces actions, il faut terminer la vérification du compte et approuver les justificatifs requis. Ces comptes sont créés dans la base locale de développement, pas automatiquement dans une autre installation.
+Les quatre comptes Chauffeur sont des particuliers avec le rôle Conducteur; ils peuvent publier et réserver. Le dernier compte suit le parcours Passager et peut réserver, mais l’API refuse ses publications.
+
+### Préparer les données de démonstration
+
+Après les migrations, exécutez depuis la racine :
+
+```sh
+(cd backend/auth-service && .venv/bin/python manage.py seed_demo_accounts)
+(cd backend/user-service && .venv/bin/python manage.py migrate && .venv/bin/python manage.py seed_demo_profiles)
+(cd backend/trip-service && .venv/bin/python manage.py seed_demo_trips)
+(cd backend/booking-service && .venv/bin/python manage.py seed_demo_reservation)
+```
+
+Ces commandes ajoutent les cinq comptes ci-dessus, leurs profils sans images fictives, quatre véhicules de démonstration et dix trajets répartis entre quatre chauffeurs. Un trajet est marqué « en cours » et reçoit une réservation confirmée pour tester le partage et le suivi GPS; la commande affiche son URL côté passager. Les neuf autres trajets sont répartis sur les cinq prochains jours. Les commandes sont idempotentes.
 
 ## Si l’environnement virtuel n’existe pas
 
@@ -245,6 +279,7 @@ Pour un autre service, utilisez son propre `requirements.txt` et son port dans l
 - **Erreur de table manquante** : activez le venv du bon service puis lancez `python manage.py migrate` depuis son dossier.
 - **Tailwind ne s’affiche pas** : le gabarit charge le Play CDN officiel. Vérifiez l’accès Internet et la console du navigateur. Les styles et animations propres à CarPool restent dans `backend/shared/static/css/carpool.css`.
 - **Leaflet introuvable** : ses fichiers sont déjà présents dans `backend/shared/static/vendor/leaflet/` ; il n’est pas nécessaire d’installer npm ni de reconstruire les assets pour lancer Django.
+- **Tuiles de carte OpenStreetMap en 403** : vérifiez que la réponse HTML n’impose pas une politique `Referrer-Policy: same-origin`. OpenStreetMap exige que les pages web envoient le référent pour charger ses tuiles. Les services Trajets et Réservations définissent maintenant `strict-origin-when-cross-origin`; redémarrez ces services puis rechargez la page.
 - **Recherche de lieu OpenStreetMap refusée (Nominatim 403)** : le service bloque les requêtes dont le `User-Agent` n’identifie pas l’application. Le réglage par défaut de CarPool fournit maintenant un identifiant explicite. Si `OSM_NOMINATIM_USER_AGENT` est défini dans l’environnement, remplacez sa valeur par un identifiant stable tel que `CarPool/0.1 (+https://github.com/megane-kassandra/CarPool)`, puis redémarrez le service trajets. L’API CarPool présente ce refus amont comme une erreur 503 et précise maintenant la cause dans le détail.
 - **Une page s’ouvre mais une action échoue** : elle peut dépendre d’un autre service (par exemple les réservations appellent le service trajets). Lancez aussi ce service et vérifiez ses URL dans le `.env` si elles ont été personnalisées.
 

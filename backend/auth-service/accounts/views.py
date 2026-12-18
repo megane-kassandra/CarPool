@@ -57,6 +57,7 @@ class PhoneVerificationStartView(APIView):
         expires_at = timezone.now() + timedelta(minutes=5)
         provider_url = getattr(settings, 'SMS_PROVIDER_URL', '')
         provider_token = getattr(settings, 'SMS_PROVIDER_TOKEN', '')
+        delivery = 'sms'
         if provider_url and provider_token:
             try:
                 response = requests.post(
@@ -69,7 +70,8 @@ class PhoneVerificationStartView(APIView):
             if response.status_code >= 300:
                 return Response({'detail': 'Le code n’a pas pu être envoyé.'}, status=503)
         elif settings.DEBUG:
-            logger.info('Code de vérification téléphone pour %s : %s', user.phone_number, code)
+            logger.warning('Code de vérification téléphone pour %s : %s', user.phone_number, code)
+            delivery = 'terminal'
         else:
             return Response({'detail': 'Aucun fournisseur SMS n’est configuré.'}, status=503)
         PhoneOTP.objects.update_or_create(
@@ -77,7 +79,11 @@ class PhoneVerificationStartView(APIView):
             defaults={'code_digest': hashlib.sha256(code.encode()).hexdigest(),
                       'expires_at': expires_at, 'attempts': 0},
         )
-        return Response({'detail': 'Code envoyé.', 'expires_at': expires_at}, status=202)
+        detail = (
+            'Code généré. Consultez le terminal du service Auth.'
+            if delivery == 'terminal' else 'Code envoyé par SMS.'
+        )
+        return Response({'detail': detail, 'delivery': delivery, 'expires_at': expires_at}, status=202)
 
 
 class PhoneVerificationConfirmView(APIView):
@@ -135,6 +141,7 @@ class CurrentUserView(APIView):
             "id": str(user.id),
             "phone_number": user.phone_number,
             "account_type": user.account_type,
+            "individual_role": user.individual_role,
             "phone_verified": user.phone_verified,
         })
         
@@ -179,6 +186,7 @@ class FaceLoginView(APIView):
                     "id": str(user.id),
                     "phone_number": user.phone_number,
                     "account_type": user.account_type,
+                    "individual_role": user.individual_role,
                     "phone_verified": user.phone_verified,
                 },
             })

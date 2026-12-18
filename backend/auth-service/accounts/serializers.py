@@ -45,6 +45,11 @@ class RegisterSerializer(serializers.ModelSerializer):
     account_type = serializers.ChoiceField(
         choices=User.AccountType.choices
     )
+    individual_role = serializers.ChoiceField(
+        choices=User.IndividualRole.choices,
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = User
@@ -53,6 +58,7 @@ class RegisterSerializer(serializers.ModelSerializer):
             "id",
             "phone_number",
             "account_type",
+            "individual_role",
             "password",
             "password_confirm",
         ]
@@ -92,6 +98,14 @@ class RegisterSerializer(serializers.ModelSerializer):
                 "password_confirm": "Les mots de passe ne correspondent pas."
             })
 
+        if attrs["account_type"] == User.AccountType.INDIVIDUAL:
+            if not attrs.get("individual_role"):
+                raise serializers.ValidationError({
+                    "individual_role": "Choisissez le parcours Passager ou Conducteur."
+                })
+        else:
+            attrs["individual_role"] = None
+
         return attrs
 
     def create(self, validated_data):
@@ -114,6 +128,7 @@ class CarPoolTokenObtainPairSerializer(TokenObtainPairSerializer):
         token = super().get_token(user)
 
         token["account_type"] = user.account_type
+        token["individual_role"] = user.individual_role
         token["phone_verified"] = user.phone_verified
 
         return token
@@ -129,6 +144,7 @@ class CarPoolTokenObtainPairSerializer(TokenObtainPairSerializer):
             "id": str(self.user.id),
             "phone_number": self.user.phone_number,
             "account_type": self.user.account_type,
+            "individual_role": self.user.individual_role,
             "phone_verified": self.user.phone_verified,
         }
 

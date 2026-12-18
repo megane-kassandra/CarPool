@@ -19,6 +19,7 @@ button, a, input, select { transition-duration: 180ms; }
   font-weight: 500;
   white-space: nowrap;
 }
+.nav-link[hidden], .nav-link.hidden { display: none; }
 .nav-link:hover, .nav-link-active { color: #08734f; }
 .nav-link-active { border-bottom-color: #08734f; font-weight: 700; }
 
@@ -62,6 +63,7 @@ button, a, input, select { transition-duration: 180ms; }
 .search-card { animation: card-enter .65s .12s both; }
 .signup-panel:not(.hidden) { animation: card-enter .42s both; }
 .empty-state { display: grid; min-height: 300px; place-content: center; justify-items: center; border: 1px dashed #cbd8ce; border-radius: 20px; background: linear-gradient(145deg, #fff, #f4f8f4); padding: 36px; text-align: center; }
+.empty-state.hidden { display: none; }
 .empty-state-icon { width: 60px; height: 60px; border-radius: 20px; font-size: 30px; }
 .animate-rise { animation: rise-in .7s both; }
 .animate-float { animation: gentle-float 6s ease-in-out infinite; }

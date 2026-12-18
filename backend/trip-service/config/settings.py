@@ -66,6 +66,12 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+# OpenStreetMap bloque les tuiles si le navigateur n'envoie pas de Referer.
+# Cette politique ne transmet que l'origine sur les requêtes externes.
+SECURE_REFERRER_POLICY = os.getenv(
+    'DJANGO_SECURE_REFERRER_POLICY', 'strict-origin-when-cross-origin',
+)
+
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
@@ -145,11 +151,14 @@ REST_FRAMEWORK = {
 INTERNAL_API_KEY = os.environ['INTERNAL_API_KEY']
 BOOKING_SERVICE_URL = os.getenv('BOOKING_SERVICE_URL', 'http://127.0.0.1:8002')
 OSM_NOMINATIM_URL = os.getenv('OSM_NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search')
+OSM_NOMINATIM_REVERSE_URL = os.getenv('OSM_NOMINATIM_REVERSE_URL', 'https://nominatim.openstreetmap.org/reverse')
 OSM_NOMINATIM_USER_AGENT = os.getenv(
     'OSM_NOMINATIM_USER_AGENT',
     'CarPool/0.1 (+https://github.com/megane-kassandra/CarPool)',
 )
 OSRM_ROUTING_URL = os.getenv('OSRM_ROUTING_URL', 'https://router.project-osrm.org')
+# Taux indicatif utilisé par l'interface : FCFA par kilomètre et par place.
+TRIP_PRICE_PER_KM = max(1, int(os.getenv('TRIP_PRICE_PER_KM', '50')))
 USER_SERVICE_URL = os.getenv('USER_SERVICE_URL', 'http://127.0.0.1:8004')
 EXPRESS_PICKUP_RADIUS_METERS = int(os.getenv('EXPRESS_PICKUP_RADIUS_METERS', '10000'))
 

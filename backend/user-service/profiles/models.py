@@ -20,6 +20,9 @@ class Profile(models.Model):
     photo = models.BinaryField(null=True, blank=True, editable=True)
     photo_content_type = models.CharField(max_length=50, blank=True)
     photo_updated_at = models.DateTimeField(null=True, blank=True)
+    identity_document = models.BinaryField(null=True, blank=True, editable=True)
+    identity_document_content_type = models.CharField(max_length=50, blank=True)
+    identity_document_updated_at = models.DateTimeField(null=True, blank=True)
 
     # Connexion par visage : facultative, avec un consentement distinct.
     face_login_enabled = models.BooleanField(default=False)

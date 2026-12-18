@@ -5,21 +5,51 @@
 <main class="mx-auto max-w-[1440px] px-5 pb-16 pt-7 lg:px-10">
   <header class="view-hero animate-rise mb-7"><p class="text-sm font-extrabold uppercase tracking-[.15em] text-[#f2c354]">Conducteurs et compagnies</p><h1 class="mt-3 text-[clamp(36px,4vw,54px)] font-extrabold">Publier un trajet</h1><p class="mt-3 text-lg text-white/85">Partagez votre itinéraire et les places disponibles dans votre véhicule.</p></header>
   <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_390px]">
-    <form id="publish-trip-form" class="space-y-6">
+    <form id="publish-trip-form" class="space-y-6" data-price-per-km="{{ price_per_km }}">
       <section class="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
         <p class="text-sm font-extrabold uppercase tracking-[.13em] text-[#08734f]">Étape 1</p><h2 class="mb-5 mt-1 text-2xl font-extrabold">Itinéraire et horaire</h2>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label class="text-[15px] font-semibold text-[#4c5852]">Départ<input name="origin" required class="form-control mt-2 h-[50px] text-base"></label>
-          <label class="text-[15px] font-semibold text-[#4c5852]">Destination<input name="destination" required class="form-control mt-2 h-[50px] text-base"></label>
+          {# Les villes viennent de la liste interne; chaque point de rendez-vous est recherché sur OpenStreetMap. #}
+          <div>
+            <label for="trip-origin" class="text-[15px] font-semibold text-[#4c5852]">Ville ou quartier de départ</label>
+            <div class="relative"><input name="origin" id="trip-origin" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-locality-options" autocomplete="off" required class="form-control mt-2 h-[50px] text-base" placeholder="Rechercher une ville ou un quartier"><div id="origin-locality-options" role="listbox" class="absolute left-0 right-0 top-full z-30 mt-1 hidden max-h-60 overflow-y-auto rounded-xl border border-stone-200 bg-white p-1 shadow-xl"></div></div>
+            <p class="mt-1 text-xs font-normal leading-5 text-[#68746e]">Villes et quartiers apparaissent ensemble : saisissez directement le nom recherché.</p>
+            <label for="trip-origin-area" class="mt-3 block text-sm font-semibold text-[#4c5852]">Point de rendez-vous au départ <span class="font-normal text-[#68746e]">(facultatif)</span></label>
+            <div class="relative"><input name="origin_meeting_point" id="trip-origin-area" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-area-options" aria-describedby="origin-meeting-help" autocomplete="off" disabled class="form-control mt-2 h-[46px] text-sm" placeholder="Saisir puis choisir un lieu"><div id="origin-area-options" role="listbox" class="absolute left-0 right-0 top-full z-30 mt-1 hidden max-h-60 overflow-y-auto rounded-xl border border-stone-200 bg-white p-1 shadow-xl"></div></div>
+            <p id="origin-meeting-help" class="mt-1 text-xs font-normal leading-5 text-[#68746e]">Après avoir choisi la ville, saisissez au moins 2 caractères et sélectionnez un résultat.</p>
+          </div>
+          <div>
+            <label for="trip-destination" class="text-[15px] font-semibold text-[#4c5852]">Ville ou quartier d’arrivée</label>
+            <div class="relative"><input name="destination" id="trip-destination" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-locality-options" autocomplete="off" required class="form-control mt-2 h-[50px] text-base" placeholder="Rechercher une ville ou un quartier"><div id="destination-locality-options" role="listbox" class="absolute left-0 right-0 top-full z-30 mt-1 hidden max-h-60 overflow-y-auto rounded-xl border border-stone-200 bg-white p-1 shadow-xl"></div></div>
+            <p class="mt-1 text-xs font-normal leading-5 text-[#68746e]">Villes et quartiers apparaissent ensemble : saisissez directement le nom recherché.</p>
+            <label for="trip-destination-area" class="mt-3 block text-sm font-semibold text-[#4c5852]">Point de rendez-vous à l’arrivée <span class="font-normal text-[#68746e]">(facultatif)</span></label>
+            <div class="relative"><input name="destination_meeting_point" id="trip-destination-area" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-area-options" aria-describedby="destination-meeting-help" autocomplete="off" disabled class="form-control mt-2 h-[46px] text-sm" placeholder="Saisir puis choisir un lieu"><div id="destination-area-options" role="listbox" class="absolute left-0 right-0 top-full z-30 mt-1 hidden max-h-60 overflow-y-auto rounded-xl border border-stone-200 bg-white p-1 shadow-xl"></div></div>
+            <p id="destination-meeting-help" class="mt-1 text-xs font-normal leading-5 text-[#68746e]">Après avoir choisi la ville, saisissez au moins 2 caractères et sélectionnez un résultat.</p>
+          </div>
           <label class="text-[15px] font-semibold text-[#4c5852]">Date<input name="date" type="date" required class="form-control mt-2 h-[50px] text-base"></label>
           <label class="text-[15px] font-semibold text-[#4c5852]">Heure de départ<input name="time" type="time" required class="form-control mt-2 h-[50px] text-base"></label>
-          <label class="col-span-2 text-[15px] font-semibold text-[#4c5852]">Point de rendez-vous<input name="meeting_point" class="form-control mt-2 h-[50px] text-base" placeholder="À préciser aux passagers après confirmation"></label>
+          <p class="col-span-2 text-sm leading-6 text-[#68746e]">Vous pouvez choisir un point de rendez-vous précis pour le départ et un autre pour l’arrivée. Les suggestions OpenStreetMap suivent la ville sélectionnée.</p>
         </div>
       </section>
       <section class="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
         <p class="text-sm font-extrabold uppercase tracking-[.13em] text-[#08734f]">Étape 2</p><h2 class="mb-5 mt-1 text-2xl font-extrabold">Véhicule, places et prix</h2>
-        <label class="block text-[15px] font-semibold text-[#4c5852]">Véhicule<select name="vehicle" required class="form-control mt-2 h-[50px] bg-white text-base"><option value="">Connectez-vous pour charger vos véhicules vérifiés</option></select></label>
-        <div class="mt-4 grid grid-cols-2 gap-4"><label class="text-[15px] font-semibold text-[#4c5852]">Places proposées<select name="seats" class="form-control mt-2 h-[50px] bg-white text-base"><option value="">Choisir</option></select><span class="mt-1 block text-[13px] font-normal text-[#6b756f]">La capacité dépend du véhicule choisi.</span></label><label class="text-[15px] font-semibold text-[#4c5852]">Prix par place<input name="price" type="number" min="0" required inputmode="numeric" class="form-control mt-2 h-[50px] text-base" placeholder="Montant en FCFA"></label></div>
+        <label class="block text-[15px] font-semibold text-[#4c5852]">Véhicule<select name="vehicle" required class="form-control mt-2 h-[50px] bg-white text-base"><option value="">Chargement des véhicules…</option></select></label>
+        <button id="show-vehicle-form" type="button" class="mt-3 rounded-xl border border-[#08734f] px-4 py-2.5 text-sm font-bold text-[#08734f] transition hover:bg-[#edf5ef]">+ Enregistrer un véhicule</button>
+        <div id="vehicle-registration-panel" class="mt-4 hidden rounded-2xl border border-[#d6e6db] bg-[#f7faf7] p-5">
+          <h3 class="text-lg font-extrabold">Mon véhicule</h3>
+          <p class="mt-1 text-sm text-[#68746e]">La marque et le nombre de places suffisent. Les autres informations sont facultatives.</p>
+          <div class="mt-4 grid gap-4 sm:grid-cols-2">
+            <label class="text-sm font-semibold text-[#4c5852]">Marque <span class="text-[#b45309]">*</span><input name="vehicle_make" maxlength="80" required disabled class="form-control mt-2 h-[48px] text-base" placeholder="Toyota"></label>
+            <label class="text-sm font-semibold text-[#4c5852]">Nombre de places <span class="text-[#b45309]">*</span><input name="vehicle_capacity" type="number" min="1" max="60" required disabled class="form-control mt-2 h-[48px] text-base" placeholder="4"></label>
+            <label class="text-sm font-semibold text-[#4c5852]">Modèle <span class="font-normal text-[#68746e]">(facultatif)</span><input name="vehicle_model" maxlength="80" disabled class="form-control mt-2 h-[48px] text-base" placeholder="Corolla"></label>
+            <label class="text-sm font-semibold text-[#4c5852]">Immatriculation <span class="font-normal text-[#68746e]">(facultatif)</span><input name="vehicle_registration" maxlength="24" disabled class="form-control mt-2 h-[48px] text-base" placeholder=""></label>
+          </div>
+          <button id="save-vehicle" type="button" class="mt-4 rounded-xl bg-[#08734f] px-5 py-3 font-bold text-white transition hover:bg-[#075f42]">Enregistrer le véhicule</button>
+          <p id="vehicle-status" class="mt-3 text-sm text-[#59655f]" aria-live="polite"></p>
+        </div>
+        {# Le prix est en lecture seule : il est rempli après le calcul de distance avec OSRM. #}
+        <div class="mt-4 grid grid-cols-2 gap-4"><label class="text-[15px] font-semibold text-[#4c5852]">Places proposées<select name="seats" required class="form-control mt-2 h-[50px] bg-white text-base"><option value="">Choisir</option></select><span class="mt-1 block text-[13px] font-normal text-[#6b756f]">La capacité dépend du véhicule choisi.</span></label><label class="text-[15px] font-semibold text-[#4c5852]">Prix estimé par place (FCFA)<input name="price" type="number" min="500" required readonly class="form-control mt-2 h-[50px] bg-[#f4f7f4] text-base" placeholder="Choisissez les villes"><span class="mt-1 block text-[13px] font-normal text-[#6b756f]">Calculé selon la distance routière OpenStreetMap.</span></label></div>
+        <p id="route-estimate-status" class="mt-3 text-sm text-[#59655f]" aria-live="polite"></p>
       </section>
       <section class="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
         <div class="flex flex-wrap items-start justify-between gap-4"><div><p class="text-sm font-extrabold uppercase tracking-[.13em] text-[#08734f]">Option</p><h2 class="mt-1 text-2xl font-extrabold">Réservation express</h2><p class="mt-2 text-base leading-7 text-[#647069]">Autorisez les passagers proches de votre itinéraire à demander une place libre pendant le trajet.</p></div><label class="flex items-center gap-3 rounded-xl bg-[#f4f7f4] px-4 py-3 text-base font-bold"><input type="checkbox" name="express" class="size-5 accent-[#08734f]">Activer</label></div>
@@ -27,12 +57,12 @@
       </section>
     </form>
     <aside class="space-y-5 xl:sticky xl:top-5">
-      <section class="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm"><span class="grid size-12 place-items-center rounded-2xl bg-[#e4f1eb] text-2xl text-[#08734f]">✓</span><h2 class="mt-4 text-xl font-extrabold">Vérifications</h2><p class="mt-2 text-base leading-7 text-[#59655f]">Le service contrôle votre compte, le permis et les documents du véhicule au moment de la publication.</p></section>
+      <section class="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm"><span class="grid size-12 place-items-center rounded-2xl bg-[#e4f1eb] text-2xl text-[#08734f]">✓</span><h2 class="mt-4 text-xl font-extrabold">Avant publication</h2><p class="mt-2 text-base leading-7 text-[#59655f]">Enregistrez simplement la marque et le nombre de places du véhicule. Les papiers et autres détails sont facultatifs pour cette démo.</p></section>
       <section class="rounded-[24px] border border-[#d6e6db] bg-[#edf5ef] p-6"><p class="text-sm font-extrabold uppercase tracking-[.1em] text-[#647069]">Aperçu du trajet</p><p id="publish-preview-title" class="mt-3 text-2xl font-extrabold">Renseignez les détails du voyage</p><p id="publish-preview-meta" class="mt-2 text-base leading-7 text-[#56635d]">Date, places et tarif apparaîtront ici.</p></section>
-      <button form="publish-trip-form" class="h-[58px] w-full rounded-xl bg-[#08734f] text-lg font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-[#075f42]" type="submit">Publier le trajet →</button>
+      <button data-driver-only form="publish-trip-form" class="h-[58px] w-full rounded-xl bg-[#08734f] text-lg font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-[#075f42]" type="submit">Publier le trajet →</button>
       <p id="publish-status" class="text-base text-[#59655f]" aria-live="polite"></p>
     </aside>
   </div>
 </main>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/trip-publish.js' %}"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/trip-publish.js' %}?v=neighborhood-osm-fallback-20261216"></script>{% endblock %}

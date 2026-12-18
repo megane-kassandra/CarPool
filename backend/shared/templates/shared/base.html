@@ -8,7 +8,7 @@
     <meta name="description" content="CarPool, covoiturage au Cameroun">
     <title>{% block title %}CarPool{% endblock %}</title>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <link rel="stylesheet" href="{% static 'css/carpool.css' %}">
+    <link rel="stylesheet" href="{% static 'css/carpool.css' %}?v=driver-nav-visibility-20261214">
     {% block head %}{% endblock %}
   </head>
   <body class="min-h-screen bg-[#f7f8f6] text-[#18241f] antialiased" data-auth-url="{{ service_urls.auth }}" data-trip-url="{{ service_urls.trip }}" data-booking-url="{{ service_urls.booking }}" data-messaging-url="{{ service_urls.messaging }}" data-profile-url="{{ service_urls.profile }}">
@@ -21,21 +21,26 @@
           <span>CarPool</span>
         </a>
         <a class="nav-link {% if active_nav == 'search' %}nav-link-active{% endif %}" href="{{ service_urls.trip }}/">Rechercher</a>
-        <a class="nav-link {% if active_nav == 'publish' %}nav-link-active{% endif %}" href="{{ service_urls.trip }}/publish/">Publier un trajet</a>
+        <a data-driver-only class="nav-link {% if active_nav == 'publish' %}nav-link-active{% endif %}" href="{{ service_urls.trip }}/publish/">Publier un trajet</a>
+        <a data-driver-only class="nav-link {% if active_nav == 'my-trips' %}nav-link-active{% endif %}" href="{{ service_urls.trip }}/company/">Mes trajets</a>
+        <a id="messages-nav" class="nav-link hidden {% if active_nav == 'messages' %}nav-link-active{% endif %}" href="{{ service_urls.messaging }}/">Messages</a>
         <a class="nav-link {% if active_nav == 'bookings' %}nav-link-active{% endif %}" href="{{ service_urls.booking }}/reservations/confirmed/">Mes réservations</a>
         <span class="flex-1"></span>
         <div id="guest-nav" class="flex shrink-0 items-center gap-4">
           <a class="font-semibold max-[500px]:hidden" href="{{ service_urls.auth }}/">Se connecter</a>
           <a class="rounded-lg bg-[#0c704f] px-4 py-2.5 font-semibold text-white hover:bg-[#095c40]" href="{{ service_urls.auth }}/register/">Créer un compte</a>
         </div>
-        <a id="account-nav" class="hidden shrink-0 items-center gap-2.5 text-sm font-semibold" href="{{ service_urls.profile }}/">
-          <span class="grid size-9 place-items-center rounded-full bg-[#e4f1eb] text-sm font-extrabold text-[#0c704f]" aria-hidden="true">CP</span>
-          <span class="max-[700px]:hidden">Mon compte</span>
-        </a>
+        <div id="account-nav" class="hidden shrink-0 items-center gap-3 text-sm font-semibold">
+          <a class="flex items-center gap-2.5" href="{{ service_urls.profile }}/">
+            <span class="relative grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[#e4f1eb] text-sm font-extrabold text-[#0c704f]" aria-hidden="true"><span id="account-avatar-fallback">CP</span><img id="account-avatar-photo" class="absolute inset-0 hidden size-full object-cover" alt=""></span>
+            <span class="max-[700px]:hidden">Mon compte</span>
+          </a>
+          <button id="logout-btn" class="rounded-lg border border-stone-300 px-3 py-2 text-[#35443b] transition hover:border-[#0c704f] hover:text-[#0c704f]" type="button" aria-label="Se déconnecter">Déconnexion</button>
+        </div>
       </nav>
     </header>
     {% block content %}{% endblock %}
-    <script defer src="{% static 'js/carpool-core.js' %}"></script>
+    <script defer src="{% static 'js/carpool-core.js' %}?v=role-messages-nav-20261214"></script>
     {% block scripts %}{% endblock %}
   </body>
 </html>

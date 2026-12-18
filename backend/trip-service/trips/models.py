@@ -59,6 +59,13 @@ class Trip(models.Model):
 
     origin = models.ForeignKey(Locality, on_delete=models.PROTECT, related_name='departures')
     destination = models.ForeignKey(Locality, on_delete=models.PROTECT, related_name='arrivals')
+    # Les points de rendez-vous et coordonnées permettent aussi les trajets intra-urbains.
+    origin_meeting_point = models.CharField(max_length=160, blank=True, default='')
+    destination_meeting_point = models.CharField(max_length=160, blank=True, default='')
+    origin_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    origin_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     departure_at = models.DateTimeField(db_index=True)
 
     price_per_seat = models.PositiveIntegerField(help_text='Prix par place en FCFA')
@@ -83,7 +90,6 @@ class Trip(models.Model):
                 condition=Q(seats_available__gte=0) & Q(seats_available__lte=F('seats_total')),
                 name='trip_seats_available_in_range',
             ),
-            models.CheckConstraint(condition=~Q(origin=F('destination')), name='trip_origin_ne_destination'),
         ]
 
     def __str__(self):
@@ -116,15 +122,15 @@ class VerifiedAsset(models.Model):
 class Vehicle(VerifiedAsset):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner_id = models.UUIDField(db_index=True)
-    registration = models.CharField(max_length=24, unique=True)
+    registration = models.CharField(max_length=24, unique=True, null=True, blank=True)
     make = models.CharField(max_length=80)
-    model_name = models.CharField(max_length=80)
+    model_name = models.CharField(max_length=80, blank=True, default='')
     capacity = models.PositiveSmallIntegerField()
-    registration_document = models.BinaryField()
-    registration_document_type = models.CharField(max_length=100)
-    insurance_document = models.BinaryField()
-    insurance_document_type = models.CharField(max_length=100)
-    insurance_expires_at = models.DateField()
+    registration_document = models.BinaryField(null=True, blank=True)
+    registration_document_type = models.CharField(max_length=100, blank=True, default='')
+    insurance_document = models.BinaryField(null=True, blank=True)
+    insurance_document_type = models.CharField(max_length=100, blank=True, default='')
+    insurance_expires_at = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=VerifiedAsset.Status.choices,
                               default=VerifiedAsset.Status.PENDING, db_index=True)
     review_note = models.CharField(max_length=500, blank=True)
@@ -132,7 +138,8 @@ class Vehicle(VerifiedAsset):
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f'{self.registration} — {self.make} {self.model_name}'
+        details = f'{self.make} {self.model_name}'.strip()
+        return f'{self.registration or "Sans immatriculation"} — {details}'
 
 
 class CompanyDriver(VerifiedAsset):

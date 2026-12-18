@@ -66,6 +66,11 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+# Le service de réservation affiche aussi la carte OSM de suivi GPS.
+SECURE_REFERRER_POLICY = os.getenv(
+    'DJANGO_SECURE_REFERRER_POLICY', 'strict-origin-when-cross-origin',
+)
+
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
